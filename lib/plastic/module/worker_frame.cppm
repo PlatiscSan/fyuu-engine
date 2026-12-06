@@ -116,7 +116,22 @@ export namespace plastic {
 		    m_thread{std::move(other.m_thread)} {
 		}
 
-		WorkerFrame& operator=(WorkerFrame&&) = delete;
+		/** @brief Stops the current worker and takes ownership of the source worker. */
+		WorkerFrame& operator=(WorkerFrame&& other) noexcept {
+			if (this != &other) {
+				if (m_thread.joinable()) {
+					m_thread.request_stop();
+					m_thread.join();
+				}
+				m_state.store(nullptr, std::memory_order::release);
+				m_state.store(
+				    other.m_state.exchange(nullptr, std::memory_order::acq_rel),
+				    std::memory_order::release
+				);
+				m_thread = std::move(other.m_thread);
+			}
+			return *this;
+		}
 
 		/** @brief Requests stop, wakes the worker through StopFunc, and joins it. */
 		~WorkerFrame() noexcept {
