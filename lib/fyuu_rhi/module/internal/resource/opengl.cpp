@@ -3,6 +3,8 @@ module;
 #include <version>
 #if !defined(__cpp_lib_modules)
 #include <cstddef>
+#include <exception>
+#include <memory>
 #include <stdexcept>
 #include <utility>
 
@@ -22,8 +24,10 @@ module fyuu_rhi:opengl_resource;
 #if defined(__cpp_lib_modules)
 import std;
 #endif // defined(__cpp_lib_modules)
+import :context;
 import :core;
 import :instance;
+import :log;
 import :opengl_data;
 import :opengl_utility;
 import :resource_dispatch;
@@ -43,15 +47,21 @@ namespace fyuu_rhi {
 
 		static void Unmap(void* context, ResourceDataRange, bool) noexcept {
 			auto native = static_cast<opengl::Resource*>(context);
-			(void)glUnmapNamedBuffer(native->impl->get());
+			try {
+				opengl::BindSharedContext(native->instance);
+				if (glUnmapNamedBuffer(native->impl->get()) == GL_FALSE) {
+					native->instance->log->Error("Failed to unmap an OpenGL buffer");
+				}
+			} catch (std::exception const& error) {
+				native->instance->log->Error(error.what());
+			}
 		}
 
-		ResourceMapScope operator()(ResourceDataRange range, bool writable) const {
-			/** @brief Mapping is valid on completion and application threads through a per-thread shared context. */
-			RequestInstance(Backend::OpenGL).ShareContextOnThisThread();
+		ResourceMapping operator()(ResourceDataRange range, bool writable) const {
 			if (resource->type != opengl::ResourceType::Buffer) {
 				throw std::invalid_argument("An OpenGL texture cannot be mapped directly");
 			}
+			opengl::BindSharedContext(resource->instance);
 			auto data = glMapNamedBufferRange(
 				resource->impl->get(),
 				static_cast<GLintptr>(range.offset),
@@ -59,16 +69,15 @@ namespace fyuu_rhi {
 				writable ? GL_MAP_WRITE_BIT : GL_MAP_READ_BIT
 			);
 			if (!data) {
-				throw std::runtime_error("Failed to map an OpenGL readback buffer");
+				throw std::runtime_error(
+				    std::format("Failed to map an OpenGL buffer (error 0x{:X})", glGetError())
+				);
 			}
-			return ResourceMapScope(
+			return ResourceMapping{
 				resource,
 				static_cast<std::byte*>(data),
-				range.offset,
-				range.size,
-				writable,
 				Unmap
-			);
+			};
 		}
 	};
 
@@ -136,12 +145,17 @@ namespace fyuu_rhi {
 				buffer_range = opengl::View::BufferRange{ offset, range };
 			}
 			return MakeView(
-				opengl::View(
-					view,
+				opengl::View{
+					std::make_shared<opengl::ManagedObject>(
+						opengl::ManagedObject(
+							view,
+							opengl::ObjectDeleter{opengl::RetiredObjectType::Texture}
+						)
+					),
 					std::move(buffer_range),
 					target,
 					internal_format
-				)
+				}
 			);
 		}
 	};
@@ -168,15 +182,15 @@ namespace fyuu_rhi {
 				view_target == resource->target && internal_format == resource->format;
 			/** @brief Whole-texture aliases share the source texture owner. */
 			if (whole_texture &&
-				flags.Test(ResourceFlagBits::RenderAttachment) &&
+				flags.Contains(ResourceFlagBits::RenderAttachment) &&
 				resource->target == GL_TEXTURE_2D) {
 				return MakeView(
-					opengl::View(
+					opengl::View{
 						resource->impl,
 						std::nullopt,
 						view_target,
 						internal_format
-					)
+					}
 				);
 			}
 			if (!GLAD_GL_ARB_texture_view) {
@@ -184,12 +198,12 @@ namespace fyuu_rhi {
 				// subresource view is impossible.
 				if (whole_texture) {
 					return MakeView(
-						opengl::View(
+						opengl::View{
 							resource->impl,
 							std::nullopt,
 							view_target,
 							internal_format
-						)
+						}
 					);
 				}
 				throw std::runtime_error(
@@ -212,12 +226,17 @@ namespace fyuu_rhi {
 				static_cast<GLuint>(arr_layer_cnt)
 			);
 			return MakeView(
-				opengl::View(
-					view,
+				opengl::View{
+					std::make_shared<opengl::ManagedObject>(
+						opengl::ManagedObject(
+							view,
+							opengl::ObjectDeleter{opengl::RetiredObjectType::Texture}
+						)
+					),
 					std::nullopt,
 					view_target,
 					internal_format
-				)
+				}
 			);
 		}
 	};

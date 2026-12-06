@@ -43,65 +43,80 @@ namespace {
 	fyuu_rhi::PhysicalDevice::Info::Type GetPhysicalDeviceType(wgpu::AdapterType type) noexcept {
 		using Type = fyuu_rhi::PhysicalDevice::Info::Type;
 		switch (type) {
-		case wgpu::AdapterType::DiscreteGPU:
-			return Type::DiscreteGPU;
-		case wgpu::AdapterType::IntegratedGPU:
-			return Type::IntegratedGPU;
-		case wgpu::AdapterType::CPU:
-			return Type::CPU;
-		default:
-			return Type::Unknown;
+			case wgpu::AdapterType::DiscreteGPU:
+				return Type::DiscreteGPU;
+			case wgpu::AdapterType::IntegratedGPU:
+				return Type::IntegratedGPU;
+			case wgpu::AdapterType::CPU:
+				return Type::CPU;
+			default:
+				return Type::Unknown;
 		}
 	}
 
 	char const* DeviceLostReasonName(wgpu::DeviceLostReason reason) noexcept {
 		switch (reason) {
-		case wgpu::DeviceLostReason::Unknown: return "Unknown";
-		case wgpu::DeviceLostReason::Destroyed: return "Destroyed";
-		case wgpu::DeviceLostReason::CallbackCancelled: return "CallbackCancelled";
-		case wgpu::DeviceLostReason::FailedCreation: return "FailedCreation";
-		default: return "Unexpected";
+			case wgpu::DeviceLostReason::Unknown:
+				return "Unknown";
+			case wgpu::DeviceLostReason::Destroyed:
+				return "Destroyed";
+			case wgpu::DeviceLostReason::CallbackCancelled:
+				return "CallbackCancelled";
+			case wgpu::DeviceLostReason::FailedCreation:
+				return "FailedCreation";
+			default:
+				return "Unexpected";
 		}
 	}
 
 	/// The text both the log line and the device's failure latch carry for a lost device.
 	std::string DeviceLostText(wgpu::DeviceLostReason reason, wgpu::StringView message) {
 		return std::format(
-			"[WebGPU] Device lost! Reason: {}\nAdditional message: {}",
-			DeviceLostReasonName(reason),
-			std::string_view(message.data, message.length)
+		    "[WebGPU] Device lost! Reason: {}\nAdditional message: {}",
+		    DeviceLostReasonName(reason),
+		    std::string_view(message.data, message.length)
 		);
 	}
 
 	void OnDeviceLost(
-		wgpu::Device const&,
-		wgpu::DeviceLostReason reason,
-		wgpu::StringView message
+	    wgpu::Device const&,
+	    wgpu::DeviceLostReason reason,
+	    wgpu::StringView message,
+	    fyuu_rhi::webgpu::DeviceError* errors
 	) noexcept {
+		auto* log = errors ? errors->log : nullptr;
 		try {
-			fyuu_rhi::log::Fatal(DeviceLostText(reason, message));
-		}
-		catch (...) {
-			fyuu_rhi::log::Fatal("[WebGPU] Device lost");
+			if (log) {
+				log->Fatal(DeviceLostText(reason, message));
+			}
+		} catch (...) {
+			if (log) {
+				log->Fatal("[WebGPU] Device lost");
+			}
 		}
 	}
 
 	char const* ErrorTypeName(wgpu::ErrorType type) noexcept {
 		switch (type) {
-		case wgpu::ErrorType::NoError: return "NoError";
-		case wgpu::ErrorType::Validation: return "Validation";
-		case wgpu::ErrorType::OutOfMemory: return "OutOfMemory";
-		case wgpu::ErrorType::Internal: return "Internal";
-		default: return "Unknown";
+			case wgpu::ErrorType::NoError:
+				return "NoError";
+			case wgpu::ErrorType::Validation:
+				return "Validation";
+			case wgpu::ErrorType::OutOfMemory:
+				return "OutOfMemory";
+			case wgpu::ErrorType::Internal:
+				return "Internal";
+			default:
+				return "Unknown";
 		}
 	}
 
 	/// The text both the log line and the device's failure latch carry for an uncaptured error.
 	std::string UncapturedErrorText(wgpu::ErrorType type, wgpu::StringView message) {
 		return std::format(
-			"[WebGPU] Uncaptured error ({}): {}",
-			ErrorTypeName(type),
-			std::string_view(message.data, message.length)
+		    "[WebGPU] Uncaptured error ({}): {}",
+		    ErrorTypeName(type),
+		    std::string_view(message.data, message.length)
 		);
 	}
 
@@ -111,23 +126,27 @@ namespace {
 	/// fail the queue-work future and a mapping of a resource that work would have produced never
 	/// completes. Latching it is what turns both into a reported error.
 	bool IsDeviceFailure(wgpu::ErrorType type) noexcept {
-		return type == wgpu::ErrorType::Validation ||
-			type == wgpu::ErrorType::Internal ||
-			type == wgpu::ErrorType::OutOfMemory;
+		return type == wgpu::ErrorType::Validation || type == wgpu::ErrorType::Internal ||
+		    type == wgpu::ErrorType::OutOfMemory;
 	}
 
-	void OnUncapturedError(wgpu::ErrorType type, wgpu::StringView message) noexcept {
+	void OnUncapturedError(
+	    wgpu::ErrorType type,
+	    wgpu::StringView message,
+	    fyuu_rhi::log::Logger* log
+	) noexcept {
+		if (!log) {
+			return;
+		}
 		try {
 			auto text = UncapturedErrorText(type, message);
 			if (type == wgpu::ErrorType::Validation || type == wgpu::ErrorType::Internal) {
-				fyuu_rhi::log::Error(text);
+				log->Error(text);
+			} else {
+				log->Warning(text);
 			}
-			else {
-				fyuu_rhi::log::Warning(text);
-			}
-		}
-		catch (...) {
-			fyuu_rhi::log::Error("[WebGPU] Uncaptured error");
+		} catch (...) {
+			log->Error("[WebGPU] Uncaptured error");
 		}
 	}
 
@@ -137,19 +156,18 @@ namespace {
 	/// cannot be a binding lambda"), so the latch travels through the API's own user data
 	/// parameter instead of through the closure.
 	void OnUncapturedErrorWithLatch(
-		wgpu::Device const&,
-		wgpu::ErrorType type,
-		wgpu::StringView message,
-		fyuu_rhi::webgpu::DeviceError* errors
+	    wgpu::Device const&,
+	    wgpu::ErrorType type,
+	    wgpu::StringView message,
+	    fyuu_rhi::webgpu::DeviceError* errors
 	) noexcept {
-		OnUncapturedError(type, message);
+		OnUncapturedError(type, message, errors->log);
 		if (!IsDeviceFailure(type)) {
 			return;
 		}
 		try {
 			errors->Fail(UncapturedErrorText(type, message));
-		}
-		catch (...) {
+		} catch (...) {
 		}
 	}
 
@@ -162,30 +180,25 @@ namespace {
 
 namespace fyuu_rhi {
 
-	template <>
-	struct GetPhysicalDeviceInfo<webgpu::PhysicalDevice> {
+	template <> struct GetPhysicalDeviceInfo<webgpu::PhysicalDevice> {
 		webgpu::PhysicalDevice const* native;
 
 		PhysicalDevice::Info operator()() const {
 			wgpu::AdapterInfo adapter_info;
-			if (!native->adapter.GetInfo(&adapter_info)) {
+			if (native->adapter.GetInfo(&adapter_info) != wgpu::Status::Success) {
 				throw std::runtime_error("Failed to query WebGPU adapter information");
 			}
 			return {
-				.name = std::string(
-					adapter_info.description.data,
-					adapter_info.description.length
-				),
-				.vendor_id = adapter_info.vendorID,
-				.device_id = adapter_info.deviceID,
-				.dedicated_memory = std::nullopt,
-				.type = GetPhysicalDeviceType(adapter_info.adapterType)
+			    .name = std::string(adapter_info.description.data, adapter_info.description.length),
+			    .vendor_id = adapter_info.vendorID,
+			    .device_id = adapter_info.deviceID,
+			    .dedicated_memory = std::nullopt,
+			    .type = GetPhysicalDeviceType(adapter_info.adapterType)
 			};
 		}
 	};
 
-	template <>
-	struct CreateLogicalDevice<webgpu::PhysicalDevice> {
+	template <> struct CreateLogicalDevice<webgpu::PhysicalDevice> {
 		webgpu::PhysicalDevice const* physical_device;
 
 		LogicalDevice operator()() const {
@@ -193,12 +206,13 @@ namespace fyuu_rhi {
 			// command scheduler, so a failure reported here reaches both the submit that
 			// produced it and a later host mapping.
 			auto errors = std::make_shared<webgpu::DeviceError>();
+			errors->log = physical_device->log;
 			wgpu::DeviceDescriptor descriptor;
 			descriptor.label = "fyuu-rhi";
 #if defined(__EMSCRIPTEN__)
-			descriptor.SetDeviceLostCallback(wgpu::CallbackMode::AllowSpontaneous, OnDeviceLost);
+			descriptor.SetDeviceLostCallback(wgpu::CallbackMode::AllowSpontaneous, OnDeviceLost, errors.get());
 #else
-			descriptor.SetDeviceLostCallback(wgpu::CallbackMode::AllowProcessEvents, OnDeviceLost);
+			descriptor.SetDeviceLostCallback(wgpu::CallbackMode::AllowProcessEvents, OnDeviceLost, errors.get());
 #endif // defined(__EMSCRIPTEN__)
 			descriptor.SetUncapturedErrorCallback(OnUncapturedErrorWithLatch, errors.get());
 
@@ -213,22 +227,22 @@ namespace fyuu_rhi {
 			};
 			static constexpr FeatureRequest requests[] = {
 #if !defined(__EMSCRIPTEN__)
-				{ wgpu::FeatureName::ImplicitDeviceSynchronization, "ImplicitDeviceSynchronization" },
+			    {wgpu::FeatureName::ImplicitDeviceSynchronization, "ImplicitDeviceSynchronization"},
 #endif // !defined(__EMSCRIPTEN__)
-				{ wgpu::FeatureName::TextureCompressionBC, "TextureCompressionBC" },
-				{ wgpu::FeatureName::Unorm16TextureFormats, "Unorm16TextureFormats" },
-				{ wgpu::FeatureName::TextureFormatsTier1, "TextureFormatsTier1" },
+			    {wgpu::FeatureName::TextureCompressionBC, "TextureCompressionBC"},
+			    {wgpu::FeatureName::Unorm16TextureFormats, "Unorm16TextureFormats"},
+			    {wgpu::FeatureName::TextureFormatsTier1, "TextureFormatsTier1"},
 #if !defined(__EMSCRIPTEN__)
-				{ wgpu::FeatureName::Unorm16Filterable, "Unorm16Filterable" },
+			    {wgpu::FeatureName::Unorm16Filterable, "Unorm16Filterable"},
 #endif // !defined(__EMSCRIPTEN__)
-				{ wgpu::FeatureName::TextureFormatsTier2, "TextureFormatsTier2" },
-				{ wgpu::FeatureName::Depth32FloatStencil8, "Depth32FloatStencil8" },
-				{ wgpu::FeatureName::TimestampQuery, "TimestampQuery" },
-				{ wgpu::FeatureName::IndirectFirstInstance, "IndirectFirstInstance" },
-				{ wgpu::FeatureName::ShaderF16, "ShaderF16" },
-				{ wgpu::FeatureName::DualSourceBlending, "DualSourceBlending" },
-				{ wgpu::FeatureName::Float32Filterable, "Float32Filterable" },
-				{ wgpu::FeatureName::Subgroups, "Subgroups" }
+			    {wgpu::FeatureName::TextureFormatsTier2, "TextureFormatsTier2"},
+			    {wgpu::FeatureName::Depth32FloatStencil8, "Depth32FloatStencil8"},
+			    {wgpu::FeatureName::TimestampQuery, "TimestampQuery"},
+			    {wgpu::FeatureName::IndirectFirstInstance, "IndirectFirstInstance"},
+			    {wgpu::FeatureName::ShaderF16, "ShaderF16"},
+			    {wgpu::FeatureName::DualSourceBlending, "DualSourceBlending"},
+			    {wgpu::FeatureName::Float32Filterable, "Float32Filterable"},
+			    {wgpu::FeatureName::Subgroups, "Subgroups"}
 			};
 			std::vector<wgpu::FeatureName> required_features;
 			required_features.reserve(std::size(requests));
@@ -243,20 +257,28 @@ namespace fyuu_rhi {
 					continue;
 				}
 				try {
-					log::Warning(
-						std::format(
-							"[WebGPU] Device feature {} is not supported by the adapter; skipping",
-							request.label
-						)
-					);
-				}
-				catch (...) {
-					log::Warning("[WebGPU] A device feature is not supported by the adapter; skipping");
+					if (physical_device->log) {
+						physical_device->log->Warning(std::format(
+						    "[WebGPU] Device feature {} is not supported by the adapter; skipping",
+						    request.label
+						));
+					}
+				} catch (...) {
+					if (physical_device->log) {
+						physical_device->log->Warning(
+						    "[WebGPU] A device feature is not supported by the adapter; skipping"
+						);
+					}
 				}
 			}
 			descriptor.requiredFeatureCount = required_features.size();
 			if (!errors->implicit_synchronization) {
-				log::Warning("[WebGPU] ImplicitDeviceSynchronization unavailable; using external device API synchronization");
+				if (physical_device->log) {
+					physical_device->log->Warning(
+					    "[WebGPU] ImplicitDeviceSynchronization unavailable; using external device "
+					    "API synchronization"
+					);
+				}
 			}
 			descriptor.requiredFeatures = required_features.data();
 
@@ -264,7 +286,7 @@ namespace fyuu_rhi {
 			// web; a native engine should request the maximums the adapter
 			// supports.
 			wgpu::Limits limits;
-			if (physical_device->adapter.GetLimits(&limits)) {
+			if (physical_device->adapter.GetLimits(&limits) == wgpu::Status::Success) {
 				descriptor.requiredLimits = &limits;
 			}
 
@@ -273,34 +295,45 @@ namespace fyuu_rhi {
 			wgpu::Device device;
 			std::string request_error;
 			auto future = physical_device->adapter.RequestDevice(
-				&descriptor,
-				wgpu::CallbackMode::WaitAnyOnly,
-				[&device, &request_error](wgpu::RequestDeviceStatus status, wgpu::Device result, wgpu::StringView message) {
-					if (status == wgpu::RequestDeviceStatus::Success) {
-						device = std::move(result);
-					} else if (message.data && message.length != 0u) {
-						request_error.assign(message.data, message.length);
-					}
-				}
+			    &descriptor,
+			    wgpu::CallbackMode::WaitAnyOnly,
+			    [&device, &request_error](
+			        wgpu::RequestDeviceStatus status,
+			        wgpu::Device result,
+			        wgpu::StringView message
+			    ) {
+				    if (status == wgpu::RequestDeviceStatus::Success) {
+					    device = std::move(result);
+				    } else if (message.data && message.length != 0u) {
+					    request_error.assign(message.data, message.length);
+				    }
+			    }
 			);
-			if (physical_device->instance.WaitAny(future, UINT64_MAX) != wgpu::WaitStatus::Success || !device) {
+			if (physical_device->instance.WaitAny(future, UINT64_MAX) !=
+			        wgpu::WaitStatus::Success ||
+			    !device) {
 				throw std::runtime_error(
-					request_error.empty() ? "Browser WebGPU device creation failed" : request_error
+				    request_error.empty() ? "Browser WebGPU device creation failed" : request_error
 				);
 			}
 #else
 			wgpu::Device device = physical_device->adapter.CreateDevice(&descriptor);
 #endif // defined(__EMSCRIPTEN__)
 			if (!device) {
-				throw std::runtime_error("WebGPU device creation failed; verify that the selected backend runtime is installed");
+				throw std::runtime_error(
+				    "WebGPU device creation failed; verify that the selected backend runtime is "
+					"installed"
+				);
 			}
 			return MakeLogicalDevice(
-				webgpu::LogicalDevice{
-					physical_device->instance,
-					physical_device->adapter,
-					std::move(errors),
-					std::move(device)
-				}
+			    webgpu::LogicalDevice{
+			        physical_device->log,
+			        physical_device->cache,
+			        physical_device->instance,
+			        physical_device->adapter,
+			        std::move(errors),
+			        std::move(device)
+			    }
 			);
 		}
 	};

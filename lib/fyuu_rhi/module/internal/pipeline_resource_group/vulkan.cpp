@@ -22,7 +22,7 @@ namespace fyuu_rhi {
 		vulkan::PipelineResourceGroup const* resource_group;
 
 		std::uint32_t operator()() const noexcept {
-			return resource_group->space;
+			return resource_group->m_space;
 		}
 	};
 

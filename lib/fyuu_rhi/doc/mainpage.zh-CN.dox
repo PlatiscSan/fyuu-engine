@@ -19,34 +19,45 @@ Instance -> PhysicalDevice -> LogicalDevice
 不同 Backend 或不同 LogicalDevice 创建的对象。命令图启动后暂时取得绑定对象的所有权，
 并在成功、失败或取消时交还给 receiver。
 
-@section context 初始化与日志
+@section context 实例参数与日志
 
-首先调用 fyuu_rhi::InitializeRHIContext。应用名、引擎名和版本会被后端用于实例与诊断
-元数据；fyuu_rhi::log::Sink 由应用拥有，必须活到最后一次 RHI 调用之后，并允许从录制
-或完成线程同步调用。
+每个 fyuu_rhi::Instance 由一份 fyuu_rhi::InstanceDescriptor 创建。应用名、引擎名和版本
+会成为后端与诊断元数据，描述符同时携带该实例使用的缓存根和日志接收器。
+fyuu_rhi::log::Sink 由应用拥有，必须活到借用它的实例最后一次 RHI 调用之后，并允许
+从录制或完成线程同步调用。
 
 @code
-fyuu_rhi::InitializeRHIContext(
-    "Application",
-    { 0u, 1u, 0u, 0u },
-    "Engine",
-    { 0u, 1u, 0u, 0u },
-    &sink
-);
+auto instance = fyuu_rhi::Instance{
+    fyuu_rhi::Backend::Vulkan,
+    fyuu_rhi::InstanceDescriptor{
+        .application_name = "Application",
+        .application_version = { 0u, 1u, 0u, 0u },
+        .engine_name = "Engine",
+        .engine_version = { 0u, 1u, 0u, 0u },
+#if defined(__ANDROID__)
+        .cache_root = cache_root,
+#endif
+        .sink = &sink
+    }
+};
 @endcode
+
+Android 上的 cache_root 是由宿主提供的非空 std::filesystem::path。
 
 @section instance Instance
 
-fyuu_rhi::EnumerateBackends 返回当前构建实际包含的后端。把其中一个值传给
-fyuu_rhi::RequestInstance；函数会直接返回 fyuu_rhi::Instance 引用。该引用指向由
-FyuuRHI 保留至进程结束的单例状态。
+fyuu_rhi::EnumerateBackends 返回当前构建实际包含的后端。为每个要用的后端构造一个
+fyuu_rhi::Instance；实例持有该后端，并保留创建时传入的描述符。
 
 @code
-auto& instance = fyuu_rhi::RequestInstance(fyuu_rhi::Backend::Vulkan);
+auto instance = fyuu_rhi::Instance{
+    fyuu_rhi::Backend::Vulkan,
+    fyuu_rhi::InstanceDescriptor{ .application_name = "Application", .engine_name = "Engine" }
+};
 auto physical_devices = instance.EnumeratePhysicalDevices();
 @endcode
 
-- EnumeratePhysicalDevices() 返回该后端可用的适配器。
+- EnumeratePhysicalDevices() 返回拥有适配器对象的 PhysicalDevices 列表。OpenGL 的单个适配器直接存放在返回值里。
 - ShareContextOnThisThread() 只对 OpenGL 有实际作用；额外线程执行 OpenGL 工作前调用。
 - Instance 不需要 visitor，也不公开任何原生 API 句柄。
 
@@ -54,7 +65,7 @@ auto physical_devices = instance.EnumeratePhysicalDevices();
 
 fyuu_rhi::PhysicalDevice 是 move-only 适配器对象。GetInfo() 返回名称、设备类别以及后端
 能够提供的 vendor ID、device ID、专用显存。缺失的 optional 表示无法查询，并不表示零。
-fyuu_rhi::BestPerformance 可从非空 span 中按设备类别和显存选择高性能适配器。
+PhysicalDevices::BestPerformance() 按设备类别和专用显存从枚举结果中选择适配器。
 CreateLogicalDevice() 创建后续所有 GPU 对象的共同归属域。
 
 @section logical_device LogicalDevice
@@ -80,9 +91,9 @@ Buffer 常用组合：
 
 @code
 fyuu_rhi::ResourceFlags flags;
-flags.Set(fyuu_rhi::ResourceFlagBits::HostVisible);
-flags.Set(fyuu_rhi::ResourceFlagBits::CopyDST);
-flags.Set(fyuu_rhi::ResourceFlagBits::UniformBuffer);
+flags.Add(fyuu_rhi::ResourceFlagBits::HostVisible);
+flags.Add(fyuu_rhi::ResourceFlagBits::CopyDST);
+flags.Add(fyuu_rhi::ResourceFlagBits::UniformBuffer);
 auto buffer = device.CreateBuffer(4096u, flags);
 @endcode
 
@@ -153,7 +164,7 @@ Node::Record 按顺序追加命令。Access 声明必须真实覆盖节点内的
 - SetPipelineConstants：写入当前管线反射出的管线常量范围；slot/space 选择范围，offset
   相对该范围起点，offset 与 data 长度均按四字节对齐。
 - BindVertexBuffer / BindIndexBuffer：指定 buffer 槽、stride/type 和基础 offset。
-- Viewport / Scissor：设置光栅化范围；Viewport::clip_space 指明应用的 NDC Y 方向。
+- Viewport / Scissor：设置光栅化范围；Viewport::clip_space 指明应用的 NDC Y 方向，所有取值的 NDC 深度范围均为 [0, 1]。YDown 明确指定 +Y 朝向 framebuffer 底部，目前支持 Vulkan/OpenGL。
 - Draw / DrawIndexed：普通或索引化实例绘制。
 - Dispatch：提交 X/Y/Z 计算 workgroup 数。
 - CopyBuffer、CopyBufferToTexture、CopyTextureToBuffer、CopyTexture：复制已声明区间。

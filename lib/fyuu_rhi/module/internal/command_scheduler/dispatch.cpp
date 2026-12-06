@@ -12,6 +12,7 @@ module fyuu_rhi:command_scheduler_dispatch;
 #if defined(__cpp_lib_modules)
 import std;
 #endif // defined(__cpp_lib_modules)
+import :native_operations;
 import :execution;
 
 namespace fyuu_rhi::execution {
@@ -59,24 +60,10 @@ namespace fyuu_rhi::execution {
 		}
 	}
 
+	/** @brief Rejects a native scheduler alternative without an execution implementation. */
 	template <class NativeCommandSchedulerContext>
-	struct ExecuteCommands {
-		NativeCommandSchedulerContext* context;
-
-		CompletionToken operator()(
-			ExecutionPlan const&,
-			std::span<PlatformHandle const>,
-			std::span<Resource const>,
-			std::span<View const>,
-			std::span<Sampler const>,
-			std::span<Pipeline const>,
-			std::span<PipelineResourceGroup const>,
-			StopTokenView
-		) const {
-			throw std::runtime_error(
-				"Command execution is not implemented for this backend"
-			);
-		}
-	};
+	CompletionToken ExecuteCommands(NativeCommandSchedulerContext*, CommandExecutionBindings const&) {
+		throw std::runtime_error("Command execution is not implemented for this backend");
+	}
 
 } // namespace fyuu_rhi::execution

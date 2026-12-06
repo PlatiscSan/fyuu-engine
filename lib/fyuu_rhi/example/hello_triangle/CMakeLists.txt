@@ -1,0 +1,1 @@
+add_fyuu_rhi_graphics_example(FyuuRHIHelloTriangle HelloTriangle.cpp hello_triangle.slang)

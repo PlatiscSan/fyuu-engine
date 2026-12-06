@@ -1,0 +1,1 @@
+add_fyuu_rhi_graphics_example(FyuuRHIHelloCompute HelloCompute.cpp hello_compute.slang)

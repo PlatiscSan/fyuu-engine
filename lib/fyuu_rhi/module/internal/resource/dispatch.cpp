@@ -13,6 +13,12 @@ import :resource;
 import :view;
 
 namespace fyuu_rhi {
+	/** @brief One successful native mapping and the matching unmap action, consumed by Resource::Map. */
+	struct ResourceMapping {
+		void* context;
+		std::byte* data;
+		void (*Unmap)(void*, ResourceDataRange, bool) noexcept;
+	};
 
 	template <class NativeResource>
 	struct CreateBufferView {
@@ -50,7 +56,7 @@ namespace fyuu_rhi {
 	struct MapResource {
 		NativeResource* resource;
 
-		ResourceMapScope operator()(ResourceDataRange range, bool writable) const {
+		ResourceMapping operator()(ResourceDataRange range, bool writable) const {
 			throw std::runtime_error(
 				"Resource mapping is not implemented for this backend"
 			);

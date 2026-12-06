@@ -2,11 +2,23 @@ cmake_minimum_required(VERSION 3.28)
 project(FyuuRHI VERSION 1.0.0 LANGUAGES CXX)
 
 option(FYUU_RHI_BUILD_DOCUMENTATION "Build FyuuRHI API documentation with Doxygen" OFF)
+option(FYUU_RHI_BUILD_EXAMPLES "Build FyuuRHI examples" OFF)
 set(CMAKE_C_STANDARD 23)
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+
+if(PROJECT_IS_TOP_LEVEL)
+	set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/$<CONFIG>")
+	if(MSVC)
+		string(APPEND CMAKE_CXX_FLAGS " /EHsc /GR-")
+		add_compile_options(/Zc:__cplusplus /Zc:preprocessor /permissive- /utf-8 /bigobj)
+	elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+		string(APPEND CMAKE_CXX_FLAGS " -fno-rtti")
+	endif()
+	add_subdirectory(../plastic plastic)
+endif()
 
 if(EMSCRIPTEN)
 	include(cmake/browser.cmake)
@@ -14,9 +26,7 @@ if(EMSCRIPTEN)
 endif()
 
 # Boost
-find_package(Boost REQUIRED COMPONENTS locale)
-find_package(Boost REQUIRED COMPONENTS scope)
-find_package(Boost REQUIRED COMPONENTS hash2)
+find_package(Boost CONFIG REQUIRED COMPONENTS locale scope hash2 multi_index)
 
 # parallel programming
 find_package(PkgConfig REQUIRED)
@@ -65,18 +75,23 @@ include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/disable_rtti.cmake)
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/collect_headers.cmake)
 include(CheckCXXSourceCompiles)
 
-check_cxx_source_compiles(
-	"#include <version>
-	#if !defined(__clang__) || !defined(_MSVC_STL_VERSION)
-	#error Vulkan module is available for this standard-library configuration
-	#endif
-	int main() { return 0; }"
-	FYUU_RHI_USE_VULKAN_HEADER
-)
-
 add_library(${PROJECT_NAME} STATIC)
 
-add_subdirectory(external/vulkan_hpp)
+if(NOT APPLE)
+	check_cxx_source_compiles(
+		"#include <version>
+		#if !defined(__cpp_lib_modules) || (defined(__clang__) && defined(_MSVC_STL_VERSION))
+		#error Vulkan-Hpp requires an available standard library module
+		#endif
+		int main() { return 0; }"
+		FYUU_RHI_CAN_IMPORT_VULKAN
+	)
+	if(FYUU_RHI_CAN_IMPORT_VULKAN)
+		add_subdirectory(external/vulkan_hpp)
+	else()
+		target_compile_definitions(${PROJECT_NAME} PRIVATE FYUU_RHI_USE_VULKAN_HEADER)
+	endif()
+endif()
 if(WIN32)
 	add_subdirectory(external/PixEvents-cmake)
 endif()
@@ -141,7 +156,7 @@ target_compile_definitions(${PROJECT_NAME}
 
 target_link_libraries(${PROJECT_NAME}
 	PRIVATE
-		plastic
+		Boost::multi_index
 		#-- Boost
 		Boost::locale
 		Boost::scope
@@ -163,7 +178,9 @@ target_link_libraries(${PROJECT_NAME}
 		frozen::frozen frozen::frozen-headers
 )
 
-if(NOT FYUU_RHI_USE_VULKAN_HEADER)
+target_link_libraries(${PROJECT_NAME} PUBLIC Plastic)
+
+if(TARGET VulkanHppModule)
 	target_link_libraries(${PROJECT_NAME} PRIVATE VulkanHppModule)
 endif()
 
@@ -188,6 +205,7 @@ if(WIN32)
 			Opengl32.lib
 	)
 elseif(UNIX AND NOT ANDROID AND NOT APPLE)
+	target_compile_definitions(${PROJECT_NAME} PRIVATE VK_USE_PLATFORM_WAYLAND_KHR VK_USE_PLATFORM_XLIB_KHR)
 	find_package(OpenGL REQUIRED COMPONENTS OpenGL EGL)
 	find_package(X11 REQUIRED)
 	pkg_check_modules(WAYLAND_CLIENT REQUIRED IMPORTED_TARGET wayland-client)
@@ -200,6 +218,7 @@ elseif(UNIX AND NOT ANDROID AND NOT APPLE)
 			PkgConfig::WAYLAND_CLIENT
 	)
 elseif(ANDROID)
+	target_compile_definitions(${PROJECT_NAME} PRIVATE VK_USE_PLATFORM_ANDROID_KHR)
 	target_link_libraries(
 		${PROJECT_NAME}
 		PRIVATE
@@ -223,7 +242,6 @@ if(FYUU_RHI_BUILD_DOCUMENTATION)
 	add_subdirectory(doc)
 endif()
 
-option(FYUU_RHI_BUILD_WINDOW_REUSE_TEST "Build the Windows cross-backend window reuse test" OFF)
-if(FYUU_RHI_BUILD_WINDOW_REUSE_TEST AND WIN32)
-	add_subdirectory(test/window_reuse)
+if(FYUU_RHI_BUILD_EXAMPLES AND CMAKE_SYSTEM_NAME MATCHES "^(Windows|Linux|Darwin)$")
+	add_subdirectory(example)
 endif()

@@ -5,12 +5,12 @@ module;
 
 #include <cstdint>
 
-#include <optional>
+#include <array>
 
-#include <span>
+#include <optional>
 #endif // !defined(__cpp_lib_modules)
 export module fyuu_rhi:physical_device;
-import :fast_pimpl;
+import plastic;
 #if defined(__cpp_lib_modules)
 import std;
 #endif // defined(__cpp_lib_modules)
@@ -21,7 +21,7 @@ export namespace fyuu_rhi {
 	/** @brief Move-only handle describing one adapter exposed by an Instance. */
 	class PhysicalDevice {
 	public:
-		using ImplementationStorage = details::FastPimpl<struct PhysicalDeviceImplementation, 96u>;
+		using ImplementationStorage = plastic::FastPimpl<struct PhysicalDeviceImplementation, 96u>;
 
 	private:
 		ImplementationStorage m_impl;
@@ -35,11 +35,45 @@ export namespace fyuu_rhi {
 			std::optional<std::size_t> dedicated_memory;
 			enum class Type : std::uint8_t {
 				Unknown,
-				DiscreteGPU, 
-				IntegratedGPU, 
-				CPU, 
+				DiscreteGPU,
+				IntegratedGPU,
+				CPU,
 				Virtual
 			} type;
+		};
+
+		/** @brief Optional shader stages exposed by this adapter through its RHI backend. */
+		struct Capabilities {
+			bool mesh_shader = false;
+			bool task_shader = false;
+			bool ray_tracing_pipeline = false;
+			bool acceleration_structure = false;
+		};
+
+		/** @brief Per-workgroup shader limits; memory sizes are in bytes. */
+		struct ShaderWorkGroupLimits {
+			std::uint32_t max_invocations = 0u;
+			std::array<std::uint32_t, 3> max_size{};
+			/** @brief Empty when only a combined memory budget is exposed. */
+			std::optional<std::uint32_t> max_shared_memory_size;
+		};
+
+		/** @brief Task-stage limits, including its output payload. */
+		struct TaskShaderLimits {
+			ShaderWorkGroupLimits work_group;
+			std::optional<std::uint32_t> max_payload_size;
+			std::optional<std::uint32_t> max_payload_and_shared_memory_size;
+		};
+
+		/** @brief Mesh-stage limits; optional memory budgets reflect backend accounting. */
+		struct MeshShaderLimits {
+			ShaderWorkGroupLimits work_group;
+			std::uint32_t max_output_vertices = 0u;
+			std::uint32_t max_output_primitives = 0u;
+			std::optional<std::uint32_t> max_output_memory_size;
+			std::optional<std::uint32_t> max_payload_and_shared_memory_size;
+			std::optional<std::uint32_t> max_payload_and_output_memory_size;
+			std::optional<TaskShaderLimits> task;
 		};
 
 		PhysicalDevice() noexcept;
@@ -58,14 +92,18 @@ export namespace fyuu_rhi {
 
 		/// Queries the adapter name, class, identifiers, and dedicated-memory size.
 		Info GetInfo() const;
-	
+
+		/// Queries optional backend capabilities. An empty device reports no capabilities.
+		Capabilities GetCapabilities() const;
+
+		/** @brief Queries Mesh/Task limits; empty for an empty device or unsupported Mesh stage.
+		 * @note Memory sizes are bytes. Empty fields are not separately exposed by the backend.
+		 * All applicable individual and combined budgets must be satisfied together.
+		 */
+		std::optional<MeshShaderLimits> GetMeshShaderLimits() const;
+
 		/// Creates a logical device from this adapter.
 		LogicalDevice CreateLogicalDevice() const;
 	};
-
-	/// Picks the most performant physical device from an enumeration, preferring
-	/// discrete GPUs, then integrated GPUs, then type score, breaking ties by
-	/// dedicated memory. Returns the winning shared_ptr (never null on success).
-	PhysicalDevice const& BestPerformance(std::span<PhysicalDevice const> physical_devices);
 
 } // namespace fyuu_rhi

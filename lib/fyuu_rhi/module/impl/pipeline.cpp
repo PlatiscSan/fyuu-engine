@@ -14,6 +14,7 @@ module fyuu_rhi;
 #if defined(__cpp_lib_modules)
 import std;
 #endif // defined(__cpp_lib_modules)
+import :native_operations;
 import :pipeline;
 import :pipeline_dispatch;
 import :pipeline_factory;
@@ -57,7 +58,8 @@ namespace fyuu_rhi {
 		}
 		return std::visit(
 			[&]<class NativePipeline>(NativePipeline& native) {
-				return fyuu_rhi::CreatePipelineResourceGroup<NativePipeline>{ &native }(
+				return fyuu_rhi::CreatePipelineResourceGroup(
+					&native,
 					space,
 					bindings
 				);

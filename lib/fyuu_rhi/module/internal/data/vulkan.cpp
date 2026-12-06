@@ -11,7 +11,10 @@ module;
 #include <vector>
 #include <string>
 
+#include <limits>
+
 #include <cstdint>
+#include <array>
 #include <unordered_set>
 #include <mutex>
 
@@ -20,10 +23,9 @@ module;
 #include <string_view>
 
 #endif // !defined(__cpp_lib_modules)
-#if !defined(__APPLE__) && defined(__clang__) && defined(_MSVC_STL_VERSION)
-#define FYUU_RHI_USE_VULKAN_HEADER
+#if !defined(__APPLE__) && defined(FYUU_RHI_USE_VULKAN_HEADER)
 #include <vulkan/vulkan_shared.hpp>
-#endif // !defined(__APPLE__) && defined(__clang__) && defined(_MSVC_STL_VERSION)
+#endif // !defined(__APPLE__) && defined(FYUU_RHI_USE_VULKAN_HEADER)
 
 #endif // !defined(__EMSCRIPTEN__)
 
@@ -36,18 +38,23 @@ import std;
 #if !defined(FYUU_RHI_USE_VULKAN_HEADER)
 import vulkan;
 #endif // !defined(FYUU_RHI_USE_VULKAN_HEADER)
+import :lru;
+import :cache;
+import :log;
+import :memory_pressure;
 import :pipeline;
 import :execution;
 import :resource;
 import :vulkan_memory_allocator;
 import :vulkan_queue_allocator;
-import plastic.static_hash_table;
-import plastic.static_list;
-import plastic.lru;
 
 namespace fyuu_rhi::vulkan {
 
 	struct Instance {
+		/// @brief Diagnostics; declared first so it outlives every member that reports through it.
+		fyuu_rhi::log::LoggerHandle log;
+		/// @brief Cache; declared first so it outlives every member that uses it.
+		cache::CacheHandle cache;
 		std::unordered_set<std::string_view> enabled_extensions;
 		std::unordered_set<std::string_view> enabled_layers;
 		std::shared_ptr<vk::detail::DispatchLoaderDynamic> dispatcher;
@@ -60,12 +67,20 @@ namespace fyuu_rhi::vulkan {
 	/// maintenance). The VkInstance handle itself is recoverable from impl via
 	/// getDestructorType(), so only the enabled names are retained here.
 	struct PhysicalDevice {
+		/// @brief Diagnostics borrowed from the owning instance; outlives every reporting member.
+		fyuu_rhi::log::Logger* log = nullptr;
+		/// @brief Cache borrowed from the owning instance.
+		cache::Cache* cache = nullptr;
 		vk::SharedPhysicalDevice impl;
 		std::shared_ptr<vk::detail::DispatchLoaderDynamic> dispatcher;
 		std::vector<std::string_view> enabled_instance_extensions;
 	};
 
 	struct LogicalDevice {
+		/// @brief Diagnostics borrowed from the owning instance; outlives the teardown paths.
+		fyuu_rhi::log::Logger* log = nullptr;
+		/// @brief Cache borrowed from the owning instance.
+		cache::Cache* cache = nullptr;
 		vk::SharedPhysicalDevice physical_device;
 		QueueAllocator queue_alloc;
 		vk::SharedDevice impl;
@@ -87,82 +102,156 @@ namespace fyuu_rhi::vulkan {
 
 	/// Either a timeline wait (semaphore and value) or a plain fence. The fence alternative is
 	/// the fence itself rather than a single-field wrapper around it.
-	using CompletionPoint = std::variant<
-		std::monostate,
-		TimelineCompletion,
-		vk::SharedFence
-	>;
+	using CompletionPoint = std::variant<std::monostate, TimelineCompletion, vk::SharedFence>;
 
-	class BinaryCompletionPointAllocator final : public std::enable_shared_from_this<BinaryCompletionPointAllocator> {
+	class BinaryCompletionPointAllocator final
+	    : public std::enable_shared_from_this<BinaryCompletionPointAllocator> {
 	public:
-		struct ManagedBinaryCompletionPoint {
-			std::shared_ptr<BinaryCompletionPointAllocator> owner;
-			vk::SharedFence fence;
-			std::vector<vk::SharedSemaphore> consumed_semaphores;
-			bool submitted = false;
+		/** @brief Retires one submission fence and returns its consumed semaphores to their pool. */
+		class ManagedBinaryCompletionPoint {
+		public:
+			std::shared_ptr<BinaryCompletionPointAllocator> m_owner;
+			vk::SharedFence m_fence;
+			std::vector<vk::SharedSemaphore> m_consumed_semaphores;
+			bool m_submitted = false;
 			/// @brief Published resource completions keep this fence signaled until their references expire.
-			bool fence_published = false;
+			bool m_fence_published = false;
 
 			ManagedBinaryCompletionPoint(
-				std::shared_ptr<BinaryCompletionPointAllocator> const& owner,
-				vk::SharedFence const& fence,
-				std::vector<vk::SharedSemaphore>&& consumed_semaphores
-			) noexcept
-				: owner(owner),
-				fence(fence),
-				consumed_semaphores(std::move(consumed_semaphores)) {
+			    std::shared_ptr<BinaryCompletionPointAllocator> const& owner,
+			    vk::SharedFence const& fence,
+			    std::vector<vk::SharedSemaphore>&& consumed_semaphores
+			) noexcept :
+			    m_owner(owner), m_fence(fence), m_consumed_semaphores(std::move(consumed_semaphores)) {
 			}
 
 			ManagedBinaryCompletionPoint(ManagedBinaryCompletionPoint const&) = delete;
 			ManagedBinaryCompletionPoint& operator=(ManagedBinaryCompletionPoint const&) = delete;
-			ManagedBinaryCompletionPoint(ManagedBinaryCompletionPoint&&) noexcept = default;
-			ManagedBinaryCompletionPoint& operator=(ManagedBinaryCompletionPoint&&) noexcept = default;
-			~ManagedBinaryCompletionPoint() noexcept;
+			ManagedBinaryCompletionPoint(ManagedBinaryCompletionPoint&& other) noexcept :
+			    m_owner(std::move(other.m_owner)), m_fence(std::move(other.m_fence)),
+			    m_consumed_semaphores(std::move(other.m_consumed_semaphores)),
+			    m_submitted(std::exchange(other.m_submitted, false)),
+			    m_fence_published(std::exchange(other.m_fence_published, false)) {
+			}
+
+			ManagedBinaryCompletionPoint& operator=(ManagedBinaryCompletionPoint&& other) noexcept {
+				if (this != &other) {
+					/// @brief Retire the previous submission before releasing any of its native objects.
+					ManagedBinaryCompletionPoint previous(std::move(*this));
+					m_owner = std::move(other.m_owner);
+					m_fence = std::move(other.m_fence);
+					m_consumed_semaphores = std::move(other.m_consumed_semaphores);
+					m_submitted = std::exchange(other.m_submitted, false);
+					m_fence_published = std::exchange(other.m_fence_published, false);
+				}
+				return *this;
+			}
+
+			~ManagedBinaryCompletionPoint() noexcept {
+				if (!m_owner || !m_fence || !m_submitted) {
+					return;
+				}
+				try {
+					(void)m_owner->m_device->waitForFences(
+					    *m_fence,
+					    true,
+					    (std::numeric_limits<std::uint64_t>::max)(),
+					    *m_owner->m_dispatcher
+					);
+					if (!m_fence_published) {
+						m_owner->m_device->resetFences(*m_fence, *m_owner->m_dispatcher);
+					}
+					std::unique_lock<std::mutex> lock(m_owner->m_mutex);
+					auto fence_limit =
+					    fyuu_rhi::details::WorkingSetRetentionLimit(m_owner->m_fence_retention_demand);
+					auto semaphore_limit =
+					    fyuu_rhi::details::WorkingSetRetentionLimit(m_owner->m_semaphore_retention_demand);
+					/// @brief Consumer completion permits recycling; published fences remain signaled.
+					while (m_owner->m_fences.size() > fence_limit) {
+						m_owner->m_fences.pop_back();
+					}
+					while (m_owner->m_semaphores.size() > semaphore_limit) {
+						m_owner->m_semaphores.pop_back();
+					}
+					if (!m_fence_published && m_owner->m_fences.size() < fence_limit) {
+						m_owner->m_fences.emplace_back(std::move(m_fence));
+					}
+					for (auto& semaphore : m_consumed_semaphores) {
+						if (m_owner->m_semaphores.size() >= semaphore_limit) {
+							break;
+						}
+						m_owner->m_semaphores.emplace_back(std::move(semaphore));
+					}
+				} catch (...) {
+					/// @brief Device loss or teardown prevents recycling these native objects.
+				}
+			}
 		};
 
-		vk::SharedDevice device;
-		std::shared_ptr<vk::detail::DispatchLoaderDynamic> dispatcher;
-		std::deque<vk::SharedFence> fences;
-		std::deque<vk::SharedSemaphore> semaphores;
-		std::mutex mutex;
+		vk::SharedDevice m_device;
+		std::shared_ptr<vk::detail::DispatchLoaderDynamic> m_dispatcher;
+		std::deque<vk::SharedFence> m_fences;
+		std::deque<vk::SharedSemaphore> m_semaphores;
+		std::mutex m_mutex;
 		/// @brief Latest graph demand, used only to limit already-retired synchronization objects.
-		std::size_t fence_retention_demand = 1u;
-		std::size_t semaphore_retention_demand = 0u;
+		std::size_t m_fence_retention_demand = 1u;
+		std::size_t m_semaphore_retention_demand = 0u;
 
-		ManagedBinaryCompletionPoint AllocateCompletionPoint(
-			std::size_t consumed_semaphore_count
-		);
+		ManagedBinaryCompletionPoint AllocateCompletionPoint(std::size_t consumed_semaphore_count) {
+			vk::SharedFence fence;
+			std::vector<vk::SharedSemaphore> consumed_semaphores;
+			consumed_semaphores.reserve(consumed_semaphore_count);
+			{
+				std::unique_lock<std::mutex> lock(m_mutex);
+				if (!m_fences.empty()) {
+					fence = std::move(m_fences.front());
+					m_fences.pop_front();
+				}
+				while (!m_semaphores.empty() && consumed_semaphores.size() < consumed_semaphore_count) {
+					consumed_semaphores.emplace_back(std::move(m_semaphores.front()));
+					m_semaphores.pop_front();
+				}
+			}
+			if (!fence) {
+				auto native_fence = m_device->createFence(vk::FenceCreateInfo{}, nullptr, *m_dispatcher);
+				fence = vk::SharedFence(native_fence, m_device, {nullptr, *m_dispatcher});
+			}
+			while (consumed_semaphores.size() < consumed_semaphore_count) {
+				auto native_semaphore =
+				    m_device->createSemaphore(vk::SemaphoreCreateInfo{}, nullptr, *m_dispatcher);
+				vk::SharedSemaphore semaphore(native_semaphore, m_device, {nullptr, *m_dispatcher});
+				consumed_semaphores.emplace_back(std::move(semaphore));
+			}
+			return ManagedBinaryCompletionPoint(
+			    shared_from_this(), fence, std::move(consumed_semaphores)
+			);
+		}
 	};
 
 	struct PlatformHandleHash {
 		std::size_t operator()(execution::PlatformHandle const& value) const noexcept {
 #if defined(__linux__)
 			return std::visit(
-				[](auto const& handle) {
-					using Handle = std::remove_cvref_t<decltype(handle)>;
-					std::size_t first;
-					std::size_t second;
-					if constexpr (std::same_as<Handle, execution::X11PlatformHandle>) {
-						first = std::hash<Display*>{}(handle.display);
-						second = std::hash<Window>{}(handle.window);
-					}
-					else {
-						first = std::hash<wl_display*>{}(handle.display);
-						second = std::hash<wl_surface*>{}(handle.surface);
-					}
-					return first ^ (
-						second + 0x9e3779b9u + (first << 6u) + (first >> 2u)
-					);
-				},
-				value
+			    [](auto const& handle) {
+				    using Handle = std::remove_cvref_t<decltype(handle)>;
+				    std::size_t first;
+				    std::size_t second;
+				    if constexpr (std::same_as<Handle, execution::X11PlatformHandle>) {
+					    first = std::hash<Display*>{}(handle.display);
+					    second = std::hash<Window>{}(handle.window);
+				    } else {
+					    first = std::hash<wl_display*>{}(handle.display);
+					    second = std::hash<wl_surface*>{}(handle.surface);
+				    }
+				    return first ^ (second + 0x9e3779b9u + (first << 6u) + (first >> 2u));
+			    },
+			    value
 			);
 #else
 			return std::hash<execution::PlatformHandle>{}(value);
 #endif
 		}
 	};
-
-	struct CommandSchedulerContext;
 
 	/// One native command pool and the buffers recycled from it.
 	///
@@ -175,83 +264,6 @@ namespace fyuu_rhi::vulkan {
 		std::deque<vk::CommandBuffer> command_buffers;
 		/// @brief Recent family demand, used only after all leased commands retire.
 		std::size_t retention_demand = 1u;
-	};
-
-	struct CompletionToken {
-		struct ManagedCommandBuffer {
-			std::shared_ptr<execution::CommandSchedulerContext> owner;
-			CommandSchedulerContext* context;
-			/// The pool this buffer came out of, held by value while the batch owns it: a pool is
-			/// taken out of its family's idle deque on lease and put back when the buffer is
-			/// recycled. Owning it here is what makes "in the deque" mean "idle" structurally,
-			/// with no in-use flag to scan and no address into the container to keep valid.
-			CommandPoolContext pool;
-			/// The family whose idle deque the pool returns to.
-			std::uint32_t family;
-			vk::CommandBuffer impl;
-			CompletionPoint completion;
-
-			ManagedCommandBuffer(
-				std::shared_ptr<execution::CommandSchedulerContext> const& owner,
-				CommandSchedulerContext* context,
-				std::uint32_t family,
-				CommandPoolContext&& pool,
-				vk::CommandBuffer impl
-			) noexcept
-				: owner(owner),
-				context(context),
-				pool(std::move(pool)),
-				family(family),
-				impl(impl) {
-			}
-
-			ManagedCommandBuffer(ManagedCommandBuffer const&) = delete;
-			ManagedCommandBuffer& operator=(ManagedCommandBuffer const&) = delete;
-			ManagedCommandBuffer(ManagedCommandBuffer&&) noexcept = default;
-			ManagedCommandBuffer& operator=(ManagedCommandBuffer&&) noexcept = default;
-			~ManagedCommandBuffer() noexcept;
-		};
-
-		std::shared_ptr<execution::CommandSchedulerContext> owner;
-		CommandSchedulerContext* context;
-		std::vector<vk::SharedRenderPass> render_passes;
-		std::vector<vk::SharedFramebuffer> framebuffers;
-		std::vector<vk::SharedSemaphore> presentation_semaphores;
-		std::vector<vk::SharedFence> presentation_fences;
-		std::vector<TimelineCompletion> timeline_completions;
-		std::vector<BinaryCompletionPointAllocator::ManagedBinaryCompletionPoint> binary_completions;
-		std::vector<ManagedCommandBuffer> command_buffers;
-		std::vector<QueueWorkToken> work_tokens;
-		std::exception_ptr exception;
-		bool is_cancelled = false;
-
-		explicit CompletionToken(
-			std::shared_ptr<execution::CommandSchedulerContext> const& owner,
-			CommandSchedulerContext* context
-		) noexcept
-			: owner(owner),
-			context(context) {
-		}
-
-		CompletionToken(CompletionToken const&) = delete;
-		CompletionToken& operator=(CompletionToken const&) = delete;
-
-		CompletionToken(CompletionToken&& other) noexcept
-			: owner(std::move(other.owner)),
-			context(other.context),
-			render_passes(std::move(other.render_passes)),
-			framebuffers(std::move(other.framebuffers)),
-			presentation_semaphores(std::move(other.presentation_semaphores)),
-			presentation_fences(std::move(other.presentation_fences)),
-			timeline_completions(std::move(other.timeline_completions)),
-			binary_completions(std::move(other.binary_completions)),
-			command_buffers(std::move(other.command_buffers)),
-			work_tokens(std::move(other.work_tokens)),
-			exception(std::move(other.exception)),
-			is_cancelled(other.is_cancelled) {
-		}
-
-		~CompletionToken() noexcept;
 	};
 
 	/// One native command pool and the buffers recycled from it.
@@ -276,7 +288,7 @@ namespace fyuu_rhi::vulkan {
 			std::uint64_t next_presentation_id;
 			std::uint32_t present_family = vk::QueueFamilyIgnored;
 			vk::Format format = vk::Format::eUndefined;
-			vk::Extent2D extent{ 0u, 0u };
+			vk::Extent2D extent{0u, 0u};
 			std::uint32_t buffer_count = 0u;
 			vk::PresentModeKHR present_mode = vk::PresentModeKHR::eFifo;
 			bool out_of_date = false;
@@ -285,21 +297,12 @@ namespace fyuu_rhi::vulkan {
 			bool present_id_supported = false;
 		};
 
-		using List = plastic::ds::StaticList<
-			std::pair<execution::PlatformHandle const, SwapChain>,
-			32u
-		>;
-		using HashTable = plastic::ds::StaticHashTable<
-			execution::PlatformHandle const,
-			List::iterator,
-			32u,
-			PlatformHandleHash
-		>;
-
-		plastic::ds::LRUCache<HashTable, List, 32u> cache;
+		/// @brief Bounded map from a platform handle to its swapchain; least recent is evicted.
+		fyuu_rhi::LRUCache<execution::PlatformHandle, SwapChain, 32u, PlatformHandleHash> cache;
 		std::mutex mutex;
 	};
 
+	/** @brief Owns exclusively leased command pools and the mutexes protecting their scheduling state. */
 	struct CommandSchedulerContext {
 		using TimelineMap = std::unordered_map<QueueIdentifier, TimelineCompletion>;
 
@@ -313,51 +316,159 @@ namespace fyuu_rhi::vulkan {
 		/// pop_front, where a vector would shift the rest on every lease.
 		std::unordered_map<std::uint32_t, std::deque<CommandPoolContext>> command_pools;
 		std::mutex command_pools_mutex;
-		std::variant<
-			std::monostate,
-			std::shared_ptr<BinaryCompletionPointAllocator>,
-			TimelineMap
-		> completion_points;
+		std::variant<std::monostate, std::shared_ptr<BinaryCompletionPointAllocator>, TimelineMap>
+		    completion_points;
 		std::mutex completion_points_mutex;
 		std::unordered_map<std::uint32_t, PresentationContext> presentations;
 		std::mutex presentations_mutex;
-		bool timeline_semaphore_supported;
-		bool synchronization2_supported;
-		bool dynamic_rendering_supported;
+		bool timeline_semaphore_supported = false;
+		bool synchronization2_supported = false;
+		bool dynamic_rendering_supported = false;
 		/// @brief Actual device enablement; physical-device support alone cannot authorize present fences.
-		bool swapchain_maintenance1_enabled;
+		bool swapchain_maintenance1_enabled = false;
+	};
 
-		CommandSchedulerContext(
-			vk::SharedPhysicalDevice const& physical_device,
-			vk::SharedDevice const& device,
-			std::shared_ptr<vk::detail::DispatchLoaderDynamic> const& dispatcher,
-			QueueAllocator const& queue_allocator
-		) noexcept
-			: physical_device(physical_device),
-			device(device),
-			dispatcher(dispatcher),
-			queue_allocator(queue_allocator),
-			timeline_semaphore_supported(false),
-			synchronization2_supported(false),
-			dynamic_rendering_supported(false),
-			swapchain_maintenance1_enabled(false) {
+	/** @brief Keeps submitted work alive until its command buffers and presentation fences retire. */
+	class CompletionToken {
+	public:
+		/** @brief Waits for one command buffer before returning its exclusively leased pool. */
+		class ManagedCommandBuffer {
+		public:
+			std::shared_ptr<execution::CommandSchedulerContext> m_owner;
+			CommandSchedulerContext* m_context;
+			/// @brief The leased pool stays outside its family's idle deque until this buffer retires.
+			CommandPoolContext m_pool;
+			/// @brief Family whose idle deque receives the retired pool.
+			std::uint32_t m_family;
+			vk::CommandBuffer m_impl;
+			CompletionPoint m_completion;
+
+			ManagedCommandBuffer(
+			    std::shared_ptr<execution::CommandSchedulerContext> const& owner,
+			    CommandSchedulerContext* context,
+			    std::uint32_t family,
+			    CommandPoolContext&& pool,
+			    vk::CommandBuffer impl
+			) noexcept :
+			    m_owner(owner), m_context(context), m_pool(std::move(pool)), m_family(family), m_impl(impl) {
+			}
+
+			ManagedCommandBuffer(ManagedCommandBuffer const&) = delete;
+			ManagedCommandBuffer& operator=(ManagedCommandBuffer const&) = delete;
+			ManagedCommandBuffer(ManagedCommandBuffer&& other) noexcept :
+			    m_owner(std::move(other.m_owner)), m_context(std::exchange(other.m_context, nullptr)),
+			    m_pool(std::move(other.m_pool)), m_family(other.m_family),
+			    m_impl(std::exchange(other.m_impl, nullptr)),
+			    m_completion(std::move(other.m_completion)) {
+			}
+
+			ManagedCommandBuffer& operator=(ManagedCommandBuffer&& other) noexcept {
+				if (this != &other) {
+					/// @brief Retire the previous buffer while its pool and scheduler are still owned.
+					ManagedCommandBuffer previous(std::move(*this));
+					m_owner = std::move(other.m_owner);
+					m_context = std::exchange(other.m_context, nullptr);
+					m_pool = std::move(other.m_pool);
+					m_family = other.m_family;
+					m_impl = std::exchange(other.m_impl, nullptr);
+					m_completion = std::move(other.m_completion);
+				}
+				return *this;
+			}
+
+			~ManagedCommandBuffer() noexcept {
+				if (!m_owner || !m_impl) {
+					return;
+				}
+				try {
+					/// @brief Destruction must wait even when the caller never polls the token.
+					if (auto timeline = std::get_if<TimelineCompletion>(&m_completion)) {
+						vk::Semaphore semaphore = *timeline->semaphore;
+						std::uint64_t value = timeline->value;
+						vk::SemaphoreWaitInfo wait_info(vk::SemaphoreWaitFlags{}, 1u, &semaphore, &value);
+						(void)m_context->device->waitSemaphores(
+						    wait_info,
+						    (std::numeric_limits<std::uint64_t>::max)(),
+						    *m_context->dispatcher
+						);
+					} else if (auto binary = std::get_if<vk::SharedFence>(&m_completion)) {
+						(void)m_context->device->waitForFences(
+						    **binary,
+						    true,
+						    (std::numeric_limits<std::uint64_t>::max)(),
+						    *m_context->dispatcher
+						);
+					}
+					(void)m_impl.reset(vk::CommandBufferResetFlags{}, *m_context->dispatcher);
+					/// @brief Return the buffer to its pool before publishing the pool as idle.
+					auto limit = fyuu_rhi::details::WorkingSetRetentionLimit(m_pool.retention_demand);
+					std::unique_lock<std::mutex> pools_lock(m_context->command_pools_mutex);
+					auto& idle = m_context->command_pools[m_family];
+					while (idle.size() > limit) {
+						idle.pop_back();
+					}
+					if (idle.size() < limit) {
+						m_pool.command_buffers.emplace_back(m_impl);
+						idle.emplace_back(std::move(m_pool));
+					}
+				} catch (...) {
+					/// @brief Device loss prevents recycling this command buffer.
+				}
+			}
+		};
+
+		std::shared_ptr<execution::CommandSchedulerContext> m_owner;
+		CommandSchedulerContext* m_context;
+		std::vector<vk::SharedRenderPass> m_render_passes;
+		std::vector<vk::SharedFramebuffer> m_framebuffers;
+		std::vector<vk::SharedSemaphore> m_presentation_semaphores;
+		std::vector<vk::SharedFence> m_presentation_fences;
+		std::vector<TimelineCompletion> m_timeline_completions;
+		std::vector<BinaryCompletionPointAllocator::ManagedBinaryCompletionPoint>
+		    m_binary_completions;
+		std::vector<ManagedCommandBuffer> m_command_buffers;
+		std::vector<QueueWorkToken> m_work_tokens;
+		std::exception_ptr m_exception;
+		bool m_is_cancelled = false;
+
+		explicit CompletionToken(
+		    std::shared_ptr<execution::CommandSchedulerContext> const& owner,
+		    CommandSchedulerContext* context
+		) noexcept : m_owner(owner), m_context(context) {
 		}
 
-		CommandSchedulerContext(CommandSchedulerContext const&) = delete;
-		CommandSchedulerContext& operator=(CommandSchedulerContext const&) = delete;
+		CompletionToken(CompletionToken const&) = delete;
+		CompletionToken& operator=(CompletionToken const&) = delete;
 
-		CommandSchedulerContext(CommandSchedulerContext&& other) noexcept
-			: physical_device(std::move(other.physical_device)),
-			device(std::move(other.device)),
-			dispatcher(std::move(other.dispatcher)),
-			queue_allocator(std::move(other.queue_allocator)),
-			command_pools(std::move(other.command_pools)),
-			completion_points(std::move(other.completion_points)),
-			presentations(std::move(other.presentations)),
-			timeline_semaphore_supported(other.timeline_semaphore_supported),
-			synchronization2_supported(other.synchronization2_supported),
-			dynamic_rendering_supported(other.dynamic_rendering_supported),
-			swapchain_maintenance1_enabled(other.swapchain_maintenance1_enabled) {
+		CompletionToken(CompletionToken&& other) noexcept :
+		    m_owner(std::move(other.m_owner)), m_context(std::exchange(other.m_context, nullptr)),
+		    m_render_passes(std::move(other.m_render_passes)),
+		    m_framebuffers(std::move(other.m_framebuffers)),
+		    m_presentation_semaphores(std::move(other.m_presentation_semaphores)),
+		    m_presentation_fences(std::move(other.m_presentation_fences)),
+		    m_timeline_completions(std::move(other.m_timeline_completions)),
+		    m_binary_completions(std::move(other.m_binary_completions)),
+		    m_command_buffers(std::move(other.m_command_buffers)),
+		    m_work_tokens(std::move(other.m_work_tokens)), m_exception(std::move(other.m_exception)),
+		    m_is_cancelled(std::exchange(other.m_is_cancelled, false)) {
+		}
+
+		~CompletionToken() noexcept {
+			if (!m_owner) {
+				return;
+			}
+			try {
+				for (auto const& fence : m_presentation_fences) {
+					(void)m_context->device->waitForFences(
+					    *fence,
+					    true,
+					    (std::numeric_limits<std::uint64_t>::max)(),
+					    *m_context->dispatcher
+					);
+				}
+			} catch (...) {
+				/// @brief Polling reports device loss; destruction still releases all retained resources.
+			}
 		}
 	};
 
@@ -369,6 +480,21 @@ namespace fyuu_rhi::vulkan {
 		CompletionPoint completion;
 		/// @brief Creation default used only by attachment ClearDefault operations.
 		TextureClearValue default_clear_value{};
+		/** @brief Acceleration structure ownership and build parameters of a buffer backing one. */
+		struct AccelerationState {
+			vk::SharedAccelerationStructureKHR structure;
+			/// @brief Bottom level is built from triangles; top level from packed instances.
+			vk::AccelerationStructureTypeKHR type;
+			/// @brief Triangle count for a BLAS and instance count for a TLAS.
+			std::uint32_t count;
+			/// @brief Packed instance buffer a TLAS build must consume.
+			vk::Buffer instance_input{};
+			/// @brief Scratch bytes and alignment the build of this structure requires.
+			vk::DeviceSize scratch_size;
+			std::uint32_t scratch_alignment;
+		};
+		/// @brief Engaged only while this buffer backs an acceleration structure.
+		std::optional<AccelerationState> acceleration;
 	};
 
 	struct View {
@@ -391,17 +517,6 @@ namespace fyuu_rhi::vulkan {
 		std::uint32_t used = 0u;
 		/// @brief External synchronization for allocation and freeing in this pool only.
 		std::mutex mutex;
-
-		DescriptorPoolPage(
-			vk::SharedDevice const& device,
-			std::shared_ptr<vk::detail::DispatchLoaderDynamic> const& dispatcher,
-			vk::SharedDescriptorPool&& impl,
-			std::uint32_t space,
-			std::uint32_t capacity
-		) noexcept
-			: device(device), dispatcher(dispatcher), impl(std::move(impl)),
-			space(space), capacity(capacity) {
-		}
 	};
 
 	struct Pipeline {
@@ -423,41 +538,94 @@ namespace fyuu_rhi::vulkan {
 		std::vector<vk::Format> color_formats;
 		vk::Format depth_stencil_format = vk::Format::eUndefined;
 		vk::SampleCountFlagBits samples = vk::SampleCountFlagBits::e1;
+		/** @brief Mesh or task workgroup dispatch limits; a zero total marks a non-mesh pipeline. */
+		struct MeshLimits {
+			std::uint32_t total = 0u;
+			std::array<std::uint32_t, 3> group_count{};
+		};
+		/// @brief Mesh workgroup limits; stays zero for vertex pipelines.
+		MeshLimits mesh_limits{};
 		vk::SharedPipeline impl;
+		/** @brief Shader binding table storage and dispatch limits of a ray tracing pipeline. */
+		struct RayTracingState {
+			std::optional<ManagedAllocation> shader_table;
+			vk::StridedDeviceAddressRegionKHR raygen_table{};
+			vk::StridedDeviceAddressRegionKHR miss_table{};
+			vk::StridedDeviceAddressRegionKHR hit_table{};
+			vk::StridedDeviceAddressRegionKHR callable_table{};
+			/// @brief TraceRays validation limits queried from ray tracing and compute properties.
+			std::uint32_t max_dispatch_invocations = 0u;
+			std::array<std::uint32_t, 3> max_dispatch_size{};
+		};
+		/// @brief Engaged only on ray tracing pipelines.
+		std::optional<RayTracingState> ray_tracing;
 		/// @brief Weak page references do not retain empty native pools.
 		std::vector<std::weak_ptr<DescriptorPoolPage>> descriptor_pages;
 	};
 
-	struct PipelineResourceGroup {
+	/** @brief Exclusively owns one descriptor set and retains all objects referenced by that set. */
+	class PipelineResourceGroup {
+	public:
 		struct DynamicBuffer {
 			std::size_t maximum_offset;
 		};
 
-		std::uint32_t space;
-		std::shared_ptr<DescriptorPoolPage> pool;
-		vk::DescriptorSet set;
-		vk::SharedPipelineLayout layout;
-		std::vector<DynamicBuffer> dynamic_buffers;
+		std::uint32_t m_space;
+		std::shared_ptr<DescriptorPoolPage> m_pool;
+		vk::DescriptorSet m_set;
+		vk::SharedPipelineLayout m_layout;
+		std::vector<DynamicBuffer> m_dynamic_buffers;
+		/// @brief Image views the descriptor set references; kept alive while the group lives.
+		std::vector<vk::SharedImageView> m_image_views;
+		/// @brief Samplers the descriptor set references; kept alive while the group lives.
+		std::vector<vk::SharedSampler> m_samplers;
 
 		PipelineResourceGroup(
-			std::uint32_t space,
-			std::shared_ptr<DescriptorPoolPage> const& pool,
-			vk::DescriptorSet set,
-			vk::SharedPipelineLayout const& layout,
-			std::vector<DynamicBuffer>&& dynamic_buffers
-		) noexcept
-			: space(space), pool(pool), set(set), layout(layout),
-			dynamic_buffers(std::move(dynamic_buffers)) {
+		    std::uint32_t space,
+		    std::shared_ptr<DescriptorPoolPage> const& pool,
+		    vk::DescriptorSet set,
+		    vk::SharedPipelineLayout const& layout,
+		    std::vector<DynamicBuffer>&& dynamic_buffers
+		) noexcept :
+		    m_space(space), m_pool(pool), m_set(set), m_layout(layout),
+		    m_dynamic_buffers(std::move(dynamic_buffers)) {
 		}
 		PipelineResourceGroup(PipelineResourceGroup const&) = delete;
 		PipelineResourceGroup& operator=(PipelineResourceGroup const&) = delete;
-		PipelineResourceGroup(PipelineResourceGroup&& other) noexcept
-			: space(std::exchange(other.space, 0u)), pool(std::move(other.pool)),
-			set(std::exchange(other.set, vk::DescriptorSet{})),
-			layout(std::move(other.layout)), dynamic_buffers(std::move(other.dynamic_buffers)) {
+		PipelineResourceGroup(PipelineResourceGroup&& other) noexcept :
+		    m_space(std::exchange(other.m_space, 0u)), m_pool(std::move(other.m_pool)),
+		    m_set(std::exchange(other.m_set, nullptr)), m_layout(std::move(other.m_layout)),
+		    m_dynamic_buffers(std::move(other.m_dynamic_buffers)),
+		    m_image_views(std::move(other.m_image_views)),
+		    m_samplers(std::move(other.m_samplers)) {
 		}
-		PipelineResourceGroup& operator=(PipelineResourceGroup&& other) noexcept;
-		~PipelineResourceGroup() noexcept;
+
+		PipelineResourceGroup& operator=(PipelineResourceGroup&& other) noexcept {
+			if (this != &other) {
+				/// @brief Release the previous set before its retained descriptor objects.
+				PipelineResourceGroup previous(std::move(*this));
+				m_space = std::exchange(other.m_space, 0u);
+				m_pool = std::move(other.m_pool);
+				m_set = std::exchange(other.m_set, nullptr);
+				m_layout = std::move(other.m_layout);
+				m_dynamic_buffers = std::move(other.m_dynamic_buffers);
+				m_image_views = std::move(other.m_image_views);
+				m_samplers = std::move(other.m_samplers);
+			}
+			return *this;
+		}
+
+		~PipelineResourceGroup() noexcept {
+			if (!m_pool || !m_set) {
+				return;
+			}
+			try {
+				std::unique_lock lock(m_pool->mutex);
+				m_pool->device->freeDescriptorSets(*m_pool->impl, m_set, *m_pool->dispatcher);
+				--m_pool->used;
+			} catch (...) {
+			}
+		}
 	};
 
 } // namespace fyuu_rhi::vulkan

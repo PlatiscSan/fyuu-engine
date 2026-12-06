@@ -32,15 +32,25 @@ module fyuu_rhi:webgpu_data;
 import std;
 #endif // defined(__cpp_lib_modules)
 import :execution;
+import :cache;
+import :log;
 import :pipeline;
 
 namespace fyuu_rhi::webgpu {
 
 	struct Instance {
+		/// @brief Diagnostics; declared first so it outlives every member that reports through it.
+		fyuu_rhi::log::LoggerHandle log;
+		/// @brief Cache; declared first so it outlives every member that uses it.
+		cache::CacheHandle cache;
 		wgpu::Instance impl;
 	};
 
 	struct PhysicalDevice {
+		/// @brief Diagnostics borrowed from the owning instance.
+		fyuu_rhi::log::Logger* log = nullptr;
+		/// @brief Cache borrowed from the owning instance.
+		cache::Cache* cache = nullptr;
 		wgpu::Instance instance;
 		wgpu::Adapter adapter;
 	};
@@ -52,6 +62,8 @@ namespace fyuu_rhi::webgpu {
 	/// first failure is latched here: the submit that produced it fails the completion token,
 	/// and a mapping that will never complete reports it instead of waiting forever.
 	struct DeviceError {
+		/// @brief Diagnostics borrowed from the owning device.
+		fyuu_rhi::log::Logger* log = nullptr;
 		/// @brief Immutable after creation; true when Dawn synchronizes device API calls.
 		bool implicit_synchronization = false;
 		/// @brief Fallback native-call mutex; never held during a GPU completion wait.
@@ -95,6 +107,10 @@ namespace fyuu_rhi::webgpu {
 	};
 
 	struct LogicalDevice {
+		/// @brief Diagnostics borrowed from the owning instance; outlives the device's callbacks.
+		fyuu_rhi::log::Logger* log = nullptr;
+		/// @brief Cache borrowed from the owning instance.
+		cache::Cache* cache = nullptr;
 		wgpu::Instance instance;
 		wgpu::Adapter adapter;
 		/// Declared before the device so the latch it is handed to as user data outlives the
@@ -119,7 +135,9 @@ namespace fyuu_rhi::webgpu {
 		wgpu::Future future;
 	};
 
-	struct CommandSchedulerContext {
+	/** @brief Owns the completion pump and joins it before releasing its device state. */
+	class CommandSchedulerContext {
+	public:
 		struct SurfaceState {
 			execution::PlatformHandle handle;
 			wgpu::Surface surface;
@@ -140,43 +158,68 @@ namespace fyuu_rhi::webgpu {
 			std::shared_ptr<CompletionState> state;
 		};
 
-		wgpu::Instance instance;
-		wgpu::Adapter adapter;
-		wgpu::Device device;
-		std::shared_ptr<DeviceError> errors;
-		std::vector<SurfaceState> surfaces;
-		std::mutex surfaces_mutex;
+		wgpu::Instance m_instance;
+		wgpu::Adapter m_adapter;
+		wgpu::Device m_device;
+		std::shared_ptr<DeviceError> m_errors;
+		std::vector<SurfaceState> m_surfaces;
+		std::mutex m_surfaces_mutex;
+		/// @brief Page size of the buffer pipeline constants are staged through.
+		static constexpr std::uint64_t s_constant_page_size = 64u * 1024u;
+		/// @brief Device buffer holding the staged constants for this context.
+		wgpu::Buffer m_constant_page;
 
 #if !defined(__EMSCRIPTEN__)
 		/// Outstanding completion futures, published by `Watch` and consumed by the pump
 		/// thread. The pump copies this list out instead of holding the lock across a wait.
-		std::mutex pump_mutex;
+		std::mutex m_pump_mutex;
 		/// Bounds the pump's sleep between rounds and lets the destructor wake it, since
 		/// jthread::request_stop does not wake a condition variable on its own.
-		std::condition_variable pump_condition;
-		std::vector<WatchedFuture> pump_futures;
+		std::condition_variable m_pump_condition;
+		std::vector<WatchedFuture> m_pump_futures;
 		/// Set by the pump thread once Dawn reported the device lost, so every later
 		/// future is completed as an error instead of being waited on forever.
-		bool pump_device_lost = false;
-		std::exception_ptr pump_device_lost_error;
+		bool m_pump_device_lost = false;
+		std::exception_ptr m_pump_device_lost_error;
 		/// Set by the pump thread once it has published its state, so the move constructor
 		/// does not return before the thread is running against this object.
-		std::atomic_bool context_ready = false;
+		std::atomic_bool m_context_ready = false;
 		/// The completion pump. Declared last so it is joined while the instance and device
 		/// handles it waits on are still alive.
-		std::jthread pump_thread;
+		std::jthread m_pump_thread;
 #endif // !defined(__EMSCRIPTEN__)
+
+		/** @brief Creates a bind group exposing one constant range from @p offset. */
+		wgpu::BindGroup ConstantGroup(
+			wgpu::BindGroupLayout const& layout,
+			std::uint32_t binding,
+			std::uint64_t offset,
+			std::size_t size
+		) {
+			wgpu::BindGroupEntry entry{};
+			entry.binding = binding;
+			entry.buffer = m_constant_page;
+			entry.offset = offset;
+			entry.size = size;
+			wgpu::BindGroupDescriptor descriptor{};
+			descriptor.layout = layout;
+			descriptor.entryCount = 1u;
+			descriptor.entries = &entry;
+			return m_device.CreateBindGroup(&descriptor);
+		}
 
 		CommandSchedulerContext(
 			wgpu::Instance const& instance,
 			wgpu::Adapter const& adapter,
 			wgpu::Device const& device,
-			std::shared_ptr<DeviceError> errors
+			std::shared_ptr<DeviceError> const& errors,
+			wgpu::Buffer&& constant_page
 		) noexcept
-			: instance(instance),
-			adapter(adapter),
-			device(device),
-			errors(std::move(errors)) {
+			: m_instance(instance),
+			m_adapter(adapter),
+			m_device(device),
+			m_errors(errors),
+			m_constant_page(std::move(constant_page)) {
 		}
 
 		CommandSchedulerContext(CommandSchedulerContext const&) = delete;
@@ -251,6 +294,8 @@ namespace fyuu_rhi::webgpu {
 		wgpu::Device device;
 		std::vector<wgpu::BindGroupLayout> bind_group_layouts;
 		std::vector<pipeline::BindingMetadata> bindings;
+		/// @brief Bindings the shader actually uses, as (space, slot) pairs.
+		std::vector<std::pair<std::uint32_t, std::uint32_t>> active_bindings;
 		std::vector<ConstantRange> constant_ranges;
 		std::uint32_t constant_group;
 		bool native_immediates;
@@ -263,7 +308,10 @@ namespace fyuu_rhi::webgpu {
 
 	struct PipelineResourceGroup {
 		struct DynamicBuffer {
-			std::size_t entry;
+			/// @brief Entry the buffer occupies in the group, absent when the binding is inactive.
+			std::optional<std::size_t> entry;
+			/// @brief Binding slot the dynamic buffer belongs to.
+			std::uint32_t slot;
 			std::uint64_t base_offset;
 			std::uint64_t size;
 			std::uint64_t capacity;

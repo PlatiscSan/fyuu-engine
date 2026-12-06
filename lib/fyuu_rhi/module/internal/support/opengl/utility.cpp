@@ -21,8 +21,41 @@ import std;
 #endif // defined(__cpp_lib_modules)
 import :resource;
 import :sampler;
+import :instance_dispatch;
+import :opengl_data;
+#if defined(_WIN32)
+import :opengl_instance_wgl;
+#elif defined(__linux__) && !defined(__ANDROID__)
+import :opengl_instance_egl;
+import :opengl_instance_glx;
+#elif defined(__ANDROID__)
+import :opengl_instance_egl;
+#endif
 
 namespace fyuu_rhi::opengl {
+
+	/** @brief Binds a context in the requested instance's share group on the calling thread. */
+	void BindSharedContext(GLInstance const* instance) {
+		switch (instance->window_system) {
+#if defined(_WIN32)
+			case WindowSystem::WGL:
+				ShareContextOnCurrentThread<WGL>{static_cast<WGL const*>(instance)}();
+				break;
+#endif
+#if defined(__linux__) && !defined(__ANDROID__)
+			case WindowSystem::GLX:
+				ShareContextOnCurrentThread<GLX>{static_cast<GLX const*>(instance)}();
+				break;
+#endif
+#if defined(__linux__) || defined(__ANDROID__)
+			case WindowSystem::EGL:
+				ShareContextOnCurrentThread<EGL>{static_cast<EGL const*>(instance)}();
+				break;
+#endif
+			default:
+				throw std::logic_error{"Unsupported OpenGL window system"};
+		}
+	}
 
 	GLenum InternalFormat(fyuu_rhi::ResourceFlags const& flags) {
 		using Bits = ResourceFlagBits;
@@ -90,7 +123,7 @@ namespace fyuu_rhi::opengl {
 		};
 		GLenum result = 0u;
 		for (auto const& [flag, format] : formats) {
-			if (!flags.Test(flag)) {
+			if (!flags.Contains(flag)) {
 				continue;
 			}
 			if (result != 0u) {
@@ -117,7 +150,7 @@ namespace fyuu_rhi::opengl {
 		GLenum result = GL_TEXTURE_2D;
 		bool found = false;
 		for (auto const& [flag, target] : targets) {
-			if (!flags.Test(flag)) {
+			if (!flags.Contains(flag)) {
 				continue;
 			}
 			if (found) {

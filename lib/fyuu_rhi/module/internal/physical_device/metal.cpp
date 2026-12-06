@@ -54,7 +54,9 @@ namespace fyuu_rhi {
 			// execution path, exactly like D3D12 does not allocate a command
 			// queue here either.
 			return MakeLogicalDevice(
-				metal::LogicalDevice{ physical_device->impl }
+				metal::LogicalDevice{
+				    physical_device->impl, physical_device->cache, physical_device->log
+				}
 			);
 		}
 	};

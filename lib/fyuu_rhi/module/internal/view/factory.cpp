@@ -45,16 +45,18 @@ namespace fyuu_rhi {
 		> native;
 	};
 
-	/** @brief Emits inline-storage lifecycle operations where native template definitions are available. */
-	template class details::FastPimpl<ViewImplementation, 224u>;
-
 	template <class NativeView>
 	View MakeView(NativeView&& native) {
 		return View(
 			View::ImplementationStorage(
-				std::in_place, std::forward<NativeView>(native)
+				std::forward<NativeView>(native)
 			)
 		);
 	}
 
 } // namespace fyuu_rhi
+
+namespace plastic {
+	/** @brief Emits inline-storage lifecycle operations where native template definitions are available. */
+	template class FastPimpl<fyuu_rhi::ViewImplementation, 224u>;
+} // namespace plastic

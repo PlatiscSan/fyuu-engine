@@ -17,7 +17,8 @@ module;
 #include <span>
 #endif // !defined(__cpp_lib_modules)
 export module fyuu_rhi:pipeline;
-import :fast_pimpl;
+import plastic;
+import :native_operations;
 #if defined(__cpp_lib_modules)
 import std;
 #endif // defined(__cpp_lib_modules)
@@ -40,7 +41,13 @@ export namespace fyuu_rhi::pipeline {
 		Compute,
 		Task,
 		Amplification = Task,
-		Mesh
+		Mesh,
+		RayGeneration,
+		Miss,
+		ClosestHit,
+		AnyHit,
+		Intersection,
+		Callable
 	};
 
 	/**
@@ -267,7 +274,10 @@ export namespace fyuu_rhi::pipeline {
 		bool alpha_to_coverage_enabled = false;
 	};
 
-	/// Complete graphics pipeline description, including program and fixed-function state.
+	/** @brief Complete graphics pipeline description, including program and fixed-function state.
+	 * @note A mesh program uses one Mesh stage and may include Task and Fragment stages.
+	 * Leave vertex inputs and strip index format empty, then record DrawMeshTasks in a rendering scope.
+	 */
 	struct GraphicsPipelineDescriptor {
 		SlangPipelineProgramDescriptor program{};
 		VertexState vertex{};
@@ -281,6 +291,24 @@ export namespace fyuu_rhi::pipeline {
 	/// Compute pipeline description containing a program with a compute entry point.
 	struct ComputePipelineDescriptor {
 		SlangPipelineProgramDescriptor program{};
+	};
+
+	/** @brief Ray tracing program and shader table order. */
+	struct RayTracingPipelineDescriptor {
+		struct HitGroup {
+			/// Indices into program.entry_points.
+			std::optional<std::uint32_t> closest_hit;
+			std::optional<std::uint32_t> any_hit;
+			std::optional<std::uint32_t> intersection;
+		};
+
+		/// Exactly one RayGeneration entry. Miss and Callable entries use declaration order.
+		SlangPipelineProgramDescriptor program{};
+		std::span<HitGroup const> hit_groups{};
+		std::uint32_t max_recursion_depth = 1u;
+		/// DXR requires byte limits for shader payloads and hit attributes.
+		std::uint32_t max_payload_size = 0u;
+		std::uint32_t max_attribute_size = 8u;
 	};
 
 	inline constexpr std::size_t PipelineWholeBuffer = std::numeric_limits<std::size_t>::max();
@@ -303,12 +331,17 @@ export namespace fyuu_rhi::pipeline {
 		using ViewBinding = View const*;
 		using SamplerBinding = Sampler const*;
 
+		struct AccelerationStructureBinding {
+			Resource const* structure;
+		};
+
 		struct CombinedBinding {
 			View const* view;
 			Sampler const* sampler;
 		};
 
-		using Value = std::variant<BufferBinding, ViewBinding, SamplerBinding, CombinedBinding>;
+		using Value = std::variant<BufferBinding, ViewBinding, SamplerBinding, CombinedBinding,
+		    AccelerationStructureBinding>;
 		Value m_value;
 
 		template <class T>
@@ -328,6 +361,16 @@ export namespace fyuu_rhi::pipeline {
 
 		static BindingValue FromView(View const& view) noexcept {
 			return BindingValue(ViewBinding{ &view });
+		}
+
+		/// Binds a top-level acceleration structure for shader traversal.
+		static BindingValue FromAccelerationStructure(Resource const& structure) noexcept {
+			return BindingValue(AccelerationStructureBinding{&structure});
+		}
+
+		Resource const* BoundAccelerationStructure() const noexcept {
+			auto const* binding = std::get_if<AccelerationStructureBinding>(&m_value);
+			return binding ? binding->structure : nullptr;
 		}
 
 		/// Binds a sampler declared independently from its sampled texture.
@@ -404,11 +447,6 @@ export namespace fyuu_rhi::pipeline {
 } // namespace fyuu_rhi::pipeline
 
 export namespace fyuu_rhi {
-	namespace execution {
-		template <class NativeCommandSchedulerContext>
-		struct ExecuteCommands;
-	}
-
 	// A resource group is created for one pipeline space and is immutable after
 	// creation. BindingValue borrows the uniquely owned objects only while the
 	// group is being created. Each backend implementation must retain whatever
@@ -421,11 +459,62 @@ export namespace fyuu_rhi {
 	 */
 	class PipelineResourceGroup {
 	public:
-		using ImplementationStorage = details::FastPimpl<struct PipelineResourceGroupImplementation, 160u>;
+		using ImplementationStorage = plastic::FastPimpl<struct PipelineResourceGroupImplementation, 160u>;
 
 	private:
-		template <class Native>
-		friend struct execution::ExecuteCommands;
+#if defined(_WIN32) && !defined(__EMSCRIPTEN__)
+		/**
+		 * @brief Authorizes only this backend's complete graph execution operation.
+		 * @note This function resolves backend handles, validates the bound graph and retains
+		 * required GPU lifetimes. Public object operations cannot encode native commands;
+		 * authorizing the executor type or an extraction helper would widen this boundary.
+		 */
+		friend execution::CompletionToken execution::ExecuteCommands(
+		    d3d12::CommandSchedulerContext*, execution::CommandExecutionBindings const&
+		);
+#endif // defined(_WIN32) && !defined(__EMSCRIPTEN__)
+#if defined(__APPLE__) && !defined(__EMSCRIPTEN__)
+		/**
+		 * @brief Authorizes only this backend's complete graph execution operation.
+		 * @note This function resolves backend handles, validates the bound graph and retains
+		 * required GPU lifetimes. Public object operations cannot encode native commands;
+		 * authorizing the executor type or an extraction helper would widen this boundary.
+		 */
+		friend execution::CompletionToken execution::ExecuteCommands(
+		    metal::CommandSchedulerContext*, execution::CommandExecutionBindings const&
+		);
+#endif // defined(__APPLE__) && !defined(__EMSCRIPTEN__)
+#if !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
+		/**
+		 * @brief Authorizes only this backend's complete graph execution operation.
+		 * @note This function resolves backend handles, validates the bound graph and retains
+		 * required GPU lifetimes. Public object operations cannot encode native commands;
+		 * authorizing the executor type or an extraction helper would widen this boundary.
+		 */
+		friend execution::CompletionToken execution::ExecuteCommands(
+		    vulkan::CommandSchedulerContext*, execution::CommandExecutionBindings const&
+		);
+#endif // !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
+#if !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
+		/**
+		 * @brief Authorizes only this backend's complete graph execution operation.
+		 * @note This function resolves backend handles, validates the bound graph and retains
+		 * required GPU lifetimes. Public object operations cannot encode native commands;
+		 * authorizing the executor type or an extraction helper would widen this boundary.
+		 */
+		friend execution::CompletionToken execution::ExecuteCommands(
+		    opengl::CommandSchedulerContext*, execution::CommandExecutionBindings const&
+		);
+#endif // !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
+		/**
+		 * @brief Authorizes only this backend's complete graph execution operation.
+		 * @note This function resolves backend handles, validates the bound graph and retains
+		 * required GPU lifetimes. Public object operations cannot encode native commands;
+		 * authorizing the executor type or an extraction helper would widen this boundary.
+		 */
+		friend execution::CompletionToken execution::ExecuteCommands(
+		    webgpu::CommandSchedulerContext*, execution::CommandExecutionBindings const&
+		);
 		ImplementationStorage m_impl;
 
 	public:
@@ -453,11 +542,62 @@ export namespace fyuu_rhi {
 	 */
 	class Pipeline {
 	public:
-		using ImplementationStorage = details::FastPimpl<struct PipelineImplementation, 320u>;
+		using ImplementationStorage = plastic::FastPimpl<struct PipelineImplementation, 448u>;
 
 	private:
-		template <class Native>
-		friend struct execution::ExecuteCommands;
+#if defined(_WIN32) && !defined(__EMSCRIPTEN__)
+		/**
+		 * @brief Authorizes only this backend's complete graph execution operation.
+		 * @note This function resolves backend handles, validates the bound graph and retains
+		 * required GPU lifetimes. Public object operations cannot encode native commands;
+		 * authorizing the executor type or an extraction helper would widen this boundary.
+		 */
+		friend execution::CompletionToken execution::ExecuteCommands(
+		    d3d12::CommandSchedulerContext*, execution::CommandExecutionBindings const&
+		);
+#endif // defined(_WIN32) && !defined(__EMSCRIPTEN__)
+#if defined(__APPLE__) && !defined(__EMSCRIPTEN__)
+		/**
+		 * @brief Authorizes only this backend's complete graph execution operation.
+		 * @note This function resolves backend handles, validates the bound graph and retains
+		 * required GPU lifetimes. Public object operations cannot encode native commands;
+		 * authorizing the executor type or an extraction helper would widen this boundary.
+		 */
+		friend execution::CompletionToken execution::ExecuteCommands(
+		    metal::CommandSchedulerContext*, execution::CommandExecutionBindings const&
+		);
+#endif // defined(__APPLE__) && !defined(__EMSCRIPTEN__)
+#if !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
+		/**
+		 * @brief Authorizes only this backend's complete graph execution operation.
+		 * @note This function resolves backend handles, validates the bound graph and retains
+		 * required GPU lifetimes. Public object operations cannot encode native commands;
+		 * authorizing the executor type or an extraction helper would widen this boundary.
+		 */
+		friend execution::CompletionToken execution::ExecuteCommands(
+		    vulkan::CommandSchedulerContext*, execution::CommandExecutionBindings const&
+		);
+#endif // !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
+#if !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
+		/**
+		 * @brief Authorizes only this backend's complete graph execution operation.
+		 * @note This function resolves backend handles, validates the bound graph and retains
+		 * required GPU lifetimes. Public object operations cannot encode native commands;
+		 * authorizing the executor type or an extraction helper would widen this boundary.
+		 */
+		friend execution::CompletionToken execution::ExecuteCommands(
+		    opengl::CommandSchedulerContext*, execution::CommandExecutionBindings const&
+		);
+#endif // !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
+		/**
+		 * @brief Authorizes only this backend's complete graph execution operation.
+		 * @note This function resolves backend handles, validates the bound graph and retains
+		 * required GPU lifetimes. Public object operations cannot encode native commands;
+		 * authorizing the executor type or an extraction helper would widen this boundary.
+		 */
+		friend execution::CompletionToken execution::ExecuteCommands(
+		    webgpu::CommandSchedulerContext*, execution::CommandExecutionBindings const&
+		);
 		ImplementationStorage m_impl;
 
 	public:

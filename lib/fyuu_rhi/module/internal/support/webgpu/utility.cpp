@@ -25,61 +25,61 @@ namespace fyuu_rhi::webgpu {
 	wgpu::BufferUsage BufferUsage(fyuu_rhi::ResourceFlags const& flags) {
 		using Bits = fyuu_rhi::ResourceFlagBits;
 		wgpu::BufferUsage result{};
-		if (flags.Test(Bits::CopySRC)) {
+		if (flags.Contains(Bits::CopySRC)) {
 			result |= wgpu::BufferUsage::CopySrc;
 		}
-		if (flags.Test(Bits::CopyDST)) {
+		if (flags.Contains(Bits::CopyDST)) {
 			result |= wgpu::BufferUsage::CopyDst;
 		}
-		if (flags.Test(Bits::UniformTexelBuffer)) {
+		if (flags.Contains(Bits::UniformTexelBuffer)) {
 			result |= wgpu::BufferUsage::TexelBuffer;
 		}
-		if (flags.Test(Bits::StorageTexelBuffer)) {
+		if (flags.Contains(Bits::StorageTexelBuffer)) {
 			result |= wgpu::BufferUsage::TexelBuffer;
 		}
-		if (flags.Test(Bits::UniformBuffer)) {
+		if (flags.Contains(Bits::UniformBuffer)) {
 			result |= wgpu::BufferUsage::Uniform;
 		}
-		if (flags.Test(Bits::StorageBuffer)) {
+		if (flags.Contains(Bits::StorageBuffer)) {
 			result |= wgpu::BufferUsage::Storage;
 		}
-		if (flags.Test(Bits::IndexBuffer)) {
+		if (flags.Contains(Bits::IndexBuffer)) {
 			result |= wgpu::BufferUsage::Index;
 		}
-		if (flags.Test(Bits::VertexBuffer)) {
+		if (flags.Contains(Bits::VertexBuffer)) {
 			result |= wgpu::BufferUsage::Vertex;
 		}
-		if (flags.Test(Bits::IndirectBuffer)) {
+		if (flags.Contains(Bits::IndirectBuffer)) {
 			result |= wgpu::BufferUsage::Indirect;
 		}
 		// WriteBuffer is part of the backend-neutral command set and does not
 		// require callers to describe an implementation-specific transfer path.
 		// Dawn implements that command as a buffer upload and therefore requires
 		// CopyDst on every GPU-consumable destination buffer.
-		if (!flags.Test(Bits::DeviceReadback) && !flags.Test(Bits::HostVisible)) {
+		if (!flags.Contains(Bits::DeviceReadback) && !flags.Contains(Bits::HostVisible)) {
 			result |= wgpu::BufferUsage::CopyDst;
 		}
-		if (flags.TestMultipleInRange(Bits::DeviceLocal, Bits::DeviceReadback)) {
+		if (flags.HasMultipleInRange(Bits::DeviceLocal, Bits::DeviceReadback)) {
 			throw std::invalid_argument("A WebGPU buffer cannot request multiple memory access policies");
 		}
 
 		bool has_gpu_usage =
-			flags.Test(Bits::UniformTexelBuffer) ||
-			flags.Test(Bits::StorageTexelBuffer) ||
-			flags.Test(Bits::UniformBuffer) ||
-			flags.Test(Bits::StorageBuffer) ||
-			flags.Test(Bits::IndexBuffer) ||
-			flags.Test(Bits::VertexBuffer) ||
-			flags.Test(Bits::IndirectBuffer);
+			flags.Contains(Bits::UniformTexelBuffer) ||
+			flags.Contains(Bits::StorageTexelBuffer) ||
+			flags.Contains(Bits::UniformBuffer) ||
+			flags.Contains(Bits::StorageBuffer) ||
+			flags.Contains(Bits::IndexBuffer) ||
+			flags.Contains(Bits::VertexBuffer) ||
+			flags.Contains(Bits::IndirectBuffer);
 		/** @brief Reject unsupported mapping policies before native creation instead of dropping requested usages. */
-		if (flags.Test(Bits::HostVisible)) {
-			if (has_gpu_usage || flags.Test(Bits::CopyDST)) {
+		if (flags.Contains(Bits::HostVisible)) {
+			if (has_gpu_usage || flags.Contains(Bits::CopyDST)) {
 				throw std::invalid_argument("WebGPU HostVisible buffers support only CopySRC usage");
 			}
 			result |= wgpu::BufferUsage::MapWrite;
 		}
-		else if (flags.Test(Bits::DeviceReadback)) {
-			if (has_gpu_usage || flags.Test(Bits::CopySRC)) {
+		else if (flags.Contains(Bits::DeviceReadback)) {
+			if (has_gpu_usage || flags.Contains(Bits::CopySRC)) {
 				throw std::invalid_argument("WebGPU DeviceReadback buffers support only CopyDST usage");
 			}
 			result |= wgpu::BufferUsage::MapRead;
@@ -90,25 +90,25 @@ namespace fyuu_rhi::webgpu {
 	wgpu::TextureUsage TextureUsage(fyuu_rhi::ResourceFlags const& flags) noexcept {
 		using Bits = fyuu_rhi::ResourceFlagBits;
 		wgpu::TextureUsage result{};
-		if (flags.Test(Bits::CopySRC)) {
+		if (flags.Contains(Bits::CopySRC)) {
 			result |= wgpu::TextureUsage::CopySrc;
 		}
-		if (flags.Test(Bits::CopyDST)) {
+		if (flags.Contains(Bits::CopyDST)) {
 			result |= wgpu::TextureUsage::CopyDst;
 		}
-		if (flags.Test(Bits::TextureBinding)) {
+		if (flags.Contains(Bits::TextureBinding)) {
 			result |= wgpu::TextureUsage::TextureBinding;
 		}
-		if (flags.Test(Bits::StorageBinding)) {
+		if (flags.Contains(Bits::StorageBinding)) {
 			result |= wgpu::TextureUsage::StorageBinding;
 		}
-		if (flags.Test(Bits::RenderAttachment)) {
+		if (flags.Contains(Bits::RenderAttachment)) {
 			result |= wgpu::TextureUsage::RenderAttachment;
 		}
-		if (flags.Test(Bits::TransientAttachment)) {
+		if (flags.Contains(Bits::TransientAttachment)) {
 			result |= wgpu::TextureUsage::TransientAttachment;
 		}
-		if (flags.Test(Bits::StorageAttachment)) {
+		if (flags.Contains(Bits::StorageAttachment)) {
 			result |= wgpu::TextureUsage::StorageAttachment;
 		}
 		return result;
@@ -123,7 +123,7 @@ namespace fyuu_rhi::webgpu {
 	/// into Clear - exactly the combination Dawn refuses.
 	bool HasStencilAspect(fyuu_rhi::ResourceFlags const& flags) noexcept {
 		using Bits = fyuu_rhi::ResourceFlagBits;
-		return flags.Test(Bits::D24UnormS8Uint) || flags.Test(Bits::D32FloatS8X24Uint);
+		return flags.Contains(Bits::D24UnormS8Uint) || flags.Contains(Bits::D32FloatS8X24Uint);
 	}
 
 	wgpu::TextureDimension TextureDimension(fyuu_rhi::ResourceFlags const& flags) {
@@ -136,7 +136,7 @@ namespace fyuu_rhi::webgpu {
 		wgpu::TextureDimension result = wgpu::TextureDimension::e2D;
 		bool found = false;
 		for (auto const& [flag, dimension] : dimensions) {
-			if (!flags.Test(flag)) {
+			if (!flags.Contains(flag)) {
 				continue;
 			}
 			if (found) {
@@ -216,7 +216,7 @@ namespace fyuu_rhi::webgpu {
 		};
 		wgpu::TextureFormat result = wgpu::TextureFormat::Undefined;
 		for (auto const& [flag, format] : formats) {
-			if (!flags.Test(flag)) {
+			if (!flags.Contains(flag)) {
 				continue;
 			}
 			if (result != wgpu::TextureFormat::Undefined) {
@@ -244,7 +244,7 @@ namespace fyuu_rhi::webgpu {
 		std::uint32_t result = 1u;
 		bool found = false;
 		for (auto const& [flag, count] : counts) {
-			if (!flags.Test(flag)) {
+			if (!flags.Contains(flag)) {
 				continue;
 			}
 			if (found) {
@@ -269,7 +269,7 @@ namespace fyuu_rhi::webgpu {
 		wgpu::TextureViewDimension result = wgpu::TextureViewDimension::e2D;
 		bool found = false;
 		for (auto const& [flag, dimension] : dimensions) {
-			if (!flags.Test(flag)) {
+			if (!flags.Contains(flag)) {
 				continue;
 			}
 			if (found) {
@@ -293,7 +293,7 @@ namespace fyuu_rhi::webgpu {
 			std::pair{ Bits::TextureViewAspectPlane2Only, wgpu::TextureAspect::Plane2Only }
 		};
 		for (auto const& [flag, aspect] : aspects) {
-			if (flags.Test(flag)) {
+			if (flags.Contains(flag)) {
 				return aspect;
 			}
 		}

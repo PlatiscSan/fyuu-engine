@@ -37,6 +37,7 @@ module;
 #endif // defined(_WIN32)
 #include <slang.h>
 #include <boost/hash2/xxhash.hpp>
+#include <boost/locale/encoding_utf.hpp>
 
 #endif // !defined(__EMSCRIPTEN__)
 
@@ -46,6 +47,7 @@ module fyuu_rhi:d3d12_logical_device;
 #if defined(__cpp_lib_modules)
 import std;
 #endif // defined(__cpp_lib_modules)
+import :native_operations;
 import :cache;
 import :log;
 import :command_scheduler_factory;
@@ -59,9 +61,7 @@ import :resource_factory;
 import :sampler;
 import :sampler_factory;
 import :slang;
-import plastic.lru;
-import plastic.static_hash_table;
-import plastic.static_list;
+import :lru;
 
 namespace {
 
@@ -69,27 +69,34 @@ namespace {
 	using namespace fyuu_rhi::pipeline;
 
 	/** @brief Emits Debug-only heap accounting without retaining allocator or resource references. */
-	void TraceAllocation(Microsoft::WRL::ComPtr<D3D12MA::Allocator> const& allocator) noexcept {
+	void TraceAllocation(
+	    Microsoft::WRL::ComPtr<D3D12MA::Allocator> const& allocator,
+	    fyuu_rhi::log::Logger* log
+	) noexcept {
 #if !defined(NDEBUG)
 		static fyuu_rhi::details::MemoryDiagnosticLimiter limiter;
 		if (!limiter.TryAcquire()) {
+			return;
+		}
+		if (!log) {
 			return;
 		}
 		try {
 			D3D12MA::TotalStatistics statistics{};
 			allocator->CalculateStatistics(&statistics);
 			auto const& total = statistics.Total.Stats;
-			log::Debug(
-				std::format(
-					"D3D12MA: allocations={} allocation_bytes={} blocks={} block_bytes={} default_bytes={} upload_bytes={} readback_bytes={}",
-					total.AllocationCount,
-					total.AllocationBytes,
-					total.BlockCount,
-					total.BlockBytes,
-					statistics.HeapType[0].Stats.BlockBytes,
-					statistics.HeapType[1].Stats.BlockBytes,
-					statistics.HeapType[2].Stats.BlockBytes
-				)
+			log->Debug(
+			    std::format(
+			        "D3D12MA: allocations={} allocation_bytes={} blocks={} block_bytes={} "
+					"default_bytes={} upload_bytes={} readback_bytes={}",
+			        total.AllocationCount,
+			        total.AllocationBytes,
+			        total.BlockCount,
+			        total.BlockBytes,
+			        statistics.HeapType[0].Stats.BlockBytes,
+			        statistics.HeapType[1].Stats.BlockBytes,
+			        statistics.HeapType[2].Stats.BlockBytes
+			    )
 			);
 		} catch (...) {
 			/// @brief Diagnostic failures must not change successful resource creation.
@@ -101,37 +108,37 @@ namespace {
 
 	D3D12MA::ALLOCATION_FLAGS AllocationFlags(ResourceFlags const& flags) {
 		using Bits = ResourceFlagBits;
-		if (flags.TestMultipleInRange(Bits::UndedicatedAllocation, Bits::DedicatedAllocation)) {
+		if (flags.HasMultipleInRange(Bits::UndedicatedAllocation, Bits::DedicatedAllocation)) {
 			throw std::invalid_argument(
 			    "A D3D12 resource cannot request both undedicated and dedicated allocation"
 			);
 		}
-		if (flags.TestMultipleInRange(Bits::MinOffsetAllocation, Bits::FirstFitAllocation)) {
+		if (flags.HasMultipleInRange(Bits::MinOffsetAllocation, Bits::FirstFitAllocation)) {
 			throw std::invalid_argument(
 			    "A D3D12 resource cannot request multiple allocation strategies"
 			);
 		}
 
 		auto result = D3D12MA::ALLOCATION_FLAG_NONE;
-		if (flags.Test(Bits::UndedicatedAllocation)) {
+		if (flags.Contains(Bits::UndedicatedAllocation)) {
 			result |= D3D12MA::ALLOCATION_FLAG_NEVER_ALLOCATE;
-		} else if (flags.Test(Bits::DedicatedAllocation)) {
+		} else if (flags.Contains(Bits::DedicatedAllocation)) {
 			result |= D3D12MA::ALLOCATION_FLAG_COMMITTED;
 		}
-		if (flags.Test(Bits::AllocationWithinBudget)) {
+		if (flags.Contains(Bits::AllocationWithinBudget)) {
 			result |= D3D12MA::ALLOCATION_FLAG_WITHIN_BUDGET;
 		}
-		if (flags.Test(Bits::AllocationAtUpperAddress)) {
+		if (flags.Contains(Bits::AllocationAtUpperAddress)) {
 			result |= D3D12MA::ALLOCATION_FLAG_UPPER_ADDRESS;
 		}
-		if (flags.Test(Bits::AllocationAliasAllowed)) {
+		if (flags.Contains(Bits::AllocationAliasAllowed)) {
 			result |= D3D12MA::ALLOCATION_FLAG_CAN_ALIAS;
 		}
-		if (flags.Test(Bits::MinOffsetAllocation)) {
+		if (flags.Contains(Bits::MinOffsetAllocation)) {
 			result |= D3D12MA::ALLOCATION_FLAG_STRATEGY_MIN_OFFSET;
-		} else if (flags.Test(Bits::BestFitAllocation)) {
+		} else if (flags.Contains(Bits::BestFitAllocation)) {
 			result |= D3D12MA::ALLOCATION_FLAG_STRATEGY_BEST_FIT;
-		} else if (flags.Test(Bits::FirstFitAllocation)) {
+		} else if (flags.Contains(Bits::FirstFitAllocation)) {
 			result |= D3D12MA::ALLOCATION_FLAG_STRATEGY_FIRST_FIT;
 		}
 		return result;
@@ -139,13 +146,13 @@ namespace {
 
 	D3D12_HEAP_TYPE HeapType(ResourceFlags const& flags) {
 		using Bits = ResourceFlagBits;
-		if (flags.TestMultipleInRange(Bits::DeviceLocal, Bits::DeviceReadback)) {
+		if (flags.HasMultipleInRange(Bits::DeviceLocal, Bits::DeviceReadback)) {
 			throw std::invalid_argument("A D3D12 resource cannot use multiple heap types");
 		}
-		if (flags.Test(Bits::HostVisible)) {
+		if (flags.Contains(Bits::HostVisible)) {
 			return D3D12_HEAP_TYPE_UPLOAD;
 		}
-		if (flags.Test(Bits::DeviceReadback)) {
+		if (flags.Contains(Bits::DeviceReadback)) {
 			return D3D12_HEAP_TYPE_READBACK;
 		}
 		return D3D12_HEAP_TYPE_DEFAULT;
@@ -153,10 +160,13 @@ namespace {
 
 	D3D12_RESOURCE_STATES InitialState(ResourceFlags const& flags) {
 		using Bits = ResourceFlagBits;
-		if (flags.Test(Bits::HostVisible)) {
+		if (flags.Contains(Bits::AccelerationStructure)) {
+			return D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE;
+		}
+		if (flags.Contains(Bits::HostVisible)) {
 			return D3D12_RESOURCE_STATE_GENERIC_READ;
 		}
-		if (flags.Test(Bits::DeviceReadback)) {
+		if (flags.Contains(Bits::DeviceReadback)) {
 			return D3D12_RESOURCE_STATE_COPY_DEST;
 		}
 		return D3D12_RESOURCE_STATE_COMMON;
@@ -165,16 +175,17 @@ namespace {
 	D3D12_RESOURCE_FLAGS NativeResourceFlags(ResourceFlags const& flags) noexcept {
 		using Bits = ResourceFlagBits;
 		auto result = D3D12_RESOURCE_FLAG_NONE;
-		bool is_unordered_access = flags.Test(Bits::StorageTexelBuffer) ||
-		    flags.Test(Bits::StorageBuffer) || flags.Test(Bits::StorageBinding) ||
-		    flags.Test(Bits::StorageAttachment);
+		bool is_unordered_access = flags.Contains(Bits::StorageBinding) ||
+		    flags.Contains(Bits::StorageAttachment) ||
+		    flags.Contains(Bits::AccelerationStructure) ||
+		    flags.Contains(Bits::AccelerationStructureScratch);
 		if (is_unordered_access) {
 			result |= D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
 		}
-		if (flags.Test(Bits::RenderAttachment) || flags.Test(Bits::TransientAttachment)) {
-			bool is_depth_stencil = flags.Test(Bits::D16Unorm) ||
-			    flags.Test(Bits::D24UnormS8Uint) || flags.Test(Bits::D32Float) ||
-			    flags.Test(Bits::D32FloatS8X24Uint);
+		if (flags.Contains(Bits::RenderAttachment) || flags.Contains(Bits::TransientAttachment)) {
+			bool is_depth_stencil = flags.Contains(Bits::D16Unorm) ||
+			    flags.Contains(Bits::D24UnormS8Uint) || flags.Contains(Bits::D32Float) ||
+			    flags.Contains(Bits::D32FloatS8X24Uint);
 			result |= is_depth_stencil ? D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL :
 			                             D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
 		}
@@ -183,7 +194,7 @@ namespace {
 
 	D3D12_TEXTURE_LAYOUT TextureLayout(ResourceFlags const& flags) {
 		using Bits = ResourceFlagBits;
-		if (flags.Test(Bits::HostVisible) || flags.Test(Bits::DeviceReadback)) {
+		if (flags.Contains(Bits::HostVisible) || flags.Contains(Bits::DeviceReadback)) {
 			return D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
 		}
 		return D3D12_TEXTURE_LAYOUT_UNKNOWN;
@@ -230,7 +241,7 @@ namespace {
 	}
 
 	D3D12_DESCRIPTOR_RANGE_TYPE DescriptorRangeType(SlangPipelineBinding const& binding) {
-		if (binding.flags.Test(ResourceFlagBits::SamplerBinding)) {
+		if (binding.flags.Contains(ResourceFlagBits::SamplerBinding)) {
 			if (binding.flags.Count() != 1) {
 				throw std::invalid_argument(
 				    "D3D12 does not support a combined texture/sampler pipeline binding"
@@ -238,14 +249,14 @@ namespace {
 			}
 			return D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER;
 		}
-		if (binding.flags.Test(ResourceFlagBits::UniformBuffer)) {
+		if (binding.flags.Contains(ResourceFlagBits::UniformBuffer)) {
 			return D3D12_DESCRIPTOR_RANGE_TYPE_CBV;
 		}
-		if (binding.flags.Test(ResourceFlagBits::StorageBuffer) ||
-		    binding.flags.Test(ResourceFlagBits::StorageBinding)) {
+		if (binding.flags.Contains(ResourceFlagBits::StorageBinding)) {
 			return D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
 		}
-		if (binding.flags.Test(ResourceFlagBits::TextureBinding)) {
+		if (binding.flags.Contains(ResourceFlagBits::TextureBinding) ||
+		    binding.flags.Contains(ResourceFlagBits::AccelerationStructure)) {
 			return D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
 		}
 		throw std::invalid_argument(
@@ -255,23 +266,14 @@ namespace {
 
 	std::string RootSignatureCacheKey(SlangPipelineInterface const& pipeline_interface) {
 		boost::hash2::xxhash_64 hash;
-		// Invalidate root signatures serialized before combined bindings used
-		// independent texture and sampler ranges. Their cache payload can contain
-		// duplicate sampler ranges even though the reflected key fields match.
-		// Schema 5 hashes the pipeline-constant register separately from its ABI
-		// slot/space: two shaders can share the (0, 0) ABI identity while reading
-		// the block from different registers, and a signature cached for one would
-		// be wrong for the other.
-		// Schema 6 declares the sampler half of a combined binding at the register
-		// and space the target's own layout reports for it, instead of the logical
-		// binding the generic reflection reports.
-		constexpr std::uint32_t schema = 6;
+		/** @brief Schema 7 distinguishes read-only buffer SRVs from writable buffer UAVs. */
+		constexpr std::uint32_t schema = 7;
 		hash.update(&schema, sizeof(schema));
 		for (auto const& entry : pipeline_interface.bindings) {
 			auto name_size = entry.name.size();
 			hash.update(&name_size, sizeof(name_size));
 			hash.update(entry.name.data(), entry.name.size());
-			auto flags = entry.flags.Snapshot();
+			auto const& flags = entry.flags.Words();
 			hash.update(flags.data(), sizeof(flags));
 			hash.update(&entry.slot, sizeof(entry.slot));
 			hash.update(&entry.space, sizeof(entry.space));
@@ -296,12 +298,14 @@ namespace {
 
 	Microsoft::WRL::ComPtr<ID3D12RootSignature> CreateRootSignature(
 	    Microsoft::WRL::ComPtr<ID3D12Device> const& logical_device,
+	    cache::Cache& cache,
+	    fyuu_rhi::log::Logger* log,
 	    SlangPipelineInterface const& pipeline_interface
 	) {
-		auto cache_path = cache::GetCacheFilePath(
-			RootSignatureCacheKey(pipeline_interface),
-			"d3d12",
-			"root-signatures"
+		auto cache_path = cache.GetCacheFilePath(
+		    RootSignatureCacheKey(pipeline_interface),
+		    "d3d12",
+		    "root-signatures"
 		);
 		auto serialized = cache::ReadFile(cache_path);
 
@@ -319,8 +323,8 @@ namespace {
 				// s0 in each register space. Slang's generic layout reflection reports
 				// the logical binding for both categories, so it cannot be used for the
 				// native sampler register here.
-				bool combined = entry.flags.Test(ResourceFlagBits::TextureBinding) &&
-				    entry.flags.Test(ResourceFlagBits::SamplerBinding);
+				bool combined = entry.flags.Contains(ResourceFlagBits::TextureBinding) &&
+				    entry.flags.Contains(ResourceFlagBits::SamplerBinding);
 				auto AddRangeAndParameter = [&ranges, &parameters, &entry](
 				                                D3D12_DESCRIPTOR_RANGE_TYPE type,
 				                                std::uint32_t slot,
@@ -328,17 +332,17 @@ namespace {
 				                            ) {
 					ranges.push_back(
 					    {.RangeType = type,
-					     .NumDescriptors = entry.count,
-					     .BaseShaderRegister = slot,
-					     .RegisterSpace = space,
-					     .Flags = D3D12_DESCRIPTOR_RANGE_FLAG_NONE,
-					     .OffsetInDescriptorsFromTableStart = D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND}
+						 .NumDescriptors = entry.count,
+						 .BaseShaderRegister = slot,
+						 .RegisterSpace = space,
+						 .Flags = D3D12_DESCRIPTOR_RANGE_FLAG_NONE,
+						 .OffsetInDescriptorsFromTableStart = D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND}
 					);
 					parameters.push_back(
 					    {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
-					     .DescriptorTable =
-					         {.NumDescriptorRanges = 1, .pDescriptorRanges = &ranges.back()},
-					     .ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL}
+						 .DescriptorTable =
+						     {.NumDescriptorRanges = 1, .pDescriptorRanges = &ranges.back()},
+						 .ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL}
 					);
 				};
 				if (combined) {
@@ -379,17 +383,17 @@ namespace {
 				}
 				parameters.push_back(
 				    {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
-				     // The register the shader reads the block from, which is
-				     // Slang's per-target choice, not the ABI slot/space. An
-				     // unannotated block lands on the next CBV register free of the
-				     // descriptor tables, so it can never overlap one; declaring the
-				     // placeholder register here instead is what made a user CBV at
-				     // (b0, space0) collide with the emulated range.
-				     .Constants =
-				         {.ShaderRegister = range.register_slot,
-				          .RegisterSpace = range.register_space,
-				          .Num32BitValues = static_cast<UINT>(range.size / sizeof(std::uint32_t))},
-				     .ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL}
+					 // The register the shader reads the block from, which is
+					 // Slang's per-target choice, not the ABI slot/space. An
+					 // unannotated block lands on the next CBV register free of the
+					 // descriptor tables, so it can never overlap one; declaring the
+					 // placeholder register here instead is what made a user CBV at
+					 // (b0, space0) collide with the emulated range.
+					 .Constants =
+					     {.ShaderRegister = range.register_slot,
+					      .RegisterSpace = range.register_space,
+					      .Num32BitValues = static_cast<UINT>(range.size / sizeof(std::uint32_t))},
+					 .ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL}
 				);
 			}
 
@@ -419,7 +423,9 @@ namespace {
 			auto begin = static_cast<std::byte const*>(blob->GetBufferPointer());
 			serialized.assign(begin, begin + blob->GetBufferSize());
 			if (!cache::WriteFileAtomically(cache_path, serialized)) {
-				throw std::runtime_error("Failed to write D3D12 root-signature cache");
+				if (log) {
+					log->Warning("Failed to write D3D12 root-signature cache");
+				}
 			}
 		}
 
@@ -434,31 +440,28 @@ namespace {
 	}
 
 	std::vector<d3d12::Pipeline::ConstantRange> MakeConstantRanges(
-		SlangPipelineInterface const& pipeline_interface
+	    SlangPipelineInterface const& pipeline_interface
 	) {
 		std::uint32_t root_parameter = 0u;
-		std::ranges::for_each(
-			pipeline_interface.bindings,
-			[&root_parameter](auto const& binding) {
-				bool combined = binding.flags.Test(ResourceFlagBits::TextureBinding) &&
-					binding.flags.Test(ResourceFlagBits::SamplerBinding);
-				root_parameter += combined ? 2u : 1u;
-			}
-		);
+		std::ranges::for_each(pipeline_interface.bindings, [&root_parameter](auto const& binding) {
+			bool combined = binding.flags.Contains(ResourceFlagBits::TextureBinding) &&
+			    binding.flags.Contains(ResourceFlagBits::SamplerBinding);
+			root_parameter += combined ? 2u : 1u;
+		});
 
 		std::vector<d3d12::Pipeline::ConstantRange> result;
 		result.reserve(pipeline_interface.push_constants.size());
 		std::ranges::transform(
-			pipeline_interface.push_constants,
-			std::back_inserter(result),
-			[&root_parameter](auto const& range) {
-				return d3d12::Pipeline::ConstantRange{
-					.abi_slot = range.abi_slot,
-					.abi_space = range.abi_space,
-					.root_parameter = root_parameter++,
-					.size = range.size
-				};
-			}
+		    pipeline_interface.push_constants,
+		    std::back_inserter(result),
+		    [&root_parameter](auto const& range) {
+			    return d3d12::Pipeline::ConstantRange{
+			        .abi_slot = range.abi_slot,
+			        .abi_space = range.abi_space,
+			        .root_parameter = root_parameter++,
+			        .size = range.size
+			    };
+		    }
 		);
 		return result;
 	}
@@ -662,12 +665,7 @@ namespace {
 				return a.LowPart == b.LowPart && a.HighPart == b.HighPart;
 			}
 		};
-		using List = plastic::ds::StaticList<std::pair<LUID const, DXDriverVersion>, 8u>;
-		static plastic::ds::LRUCache<
-		    plastic::ds::StaticHashTable<LUID, typename List::iterator, 8u, LUIDHasher, LUIDEqual>,
-		    List,
-		    8u>
-		    cache;
+		static fyuu_rhi::LRUCache<LUID, DXDriverVersion, 8u, LUIDHasher, LUIDEqual> cache;
 		static std::mutex mutex;
 
 		if (std::unique_lock<std::mutex> lock(mutex); cache.Contains(desc.AdapterLuid)) {
@@ -773,6 +771,42 @@ namespace {
 		return dx_driver_version;
 	}
 
+	/** @brief Allocates a native buffer before public ownership and acceleration metadata are finalized. */
+	fyuu_rhi::d3d12::Resource AllocateBufferResource(
+	    fyuu_rhi::d3d12::LogicalDevice* logical_device,
+	    std::size_t size_in_bytes,
+	    fyuu_rhi::ResourceFlags const& flags
+	) {
+		D3D12MA::ALLOCATION_DESC allocation_descriptor{
+		    .Flags = AllocationFlags(flags),
+		    .HeapType = HeapType(flags),
+		    .ExtraHeapFlags = D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS
+		};
+		auto resource_descriptor =
+		    CD3DX12_RESOURCE_DESC::Buffer(size_in_bytes, NativeResourceFlags(flags));
+		Microsoft::WRL::ComPtr<D3D12MA::Allocation> allocation;
+		fyuu_rhi::d3d12::ThrowIfFailed(logical_device->memory_allocator->CreateResource(
+		    &allocation_descriptor,
+		    &resource_descriptor,
+		    InitialState(flags),
+		    nullptr,
+		    &allocation,
+		    IID_NULL,
+		    nullptr
+		));
+		TraceAllocation(logical_device->memory_allocator, logical_device->log);
+		return fyuu_rhi::d3d12::Resource{
+		    .resource_descriptors = logical_device->resource_descriptor_storage,
+		    .render_target_descriptors = logical_device->render_target_descriptors,
+		    .depth_stencil_descriptors = logical_device->depth_stencil_descriptors,
+		    .allocation = std::move(allocation),
+		    .acceleration_input =
+		        flags.Contains(fyuu_rhi::ResourceFlagBits::AccelerationStructureInput),
+		    .acceleration_scratch =
+		        flags.Contains(fyuu_rhi::ResourceFlagBits::AccelerationStructureScratch)
+		};
+	}
+
 } // namespace
 
 namespace fyuu_rhi {
@@ -781,36 +815,153 @@ namespace fyuu_rhi {
 		d3d12::LogicalDevice* logical_device;
 
 		Resource operator()(std::size_t size_in_bytes, ResourceFlags const& flags) const {
-			D3D12MA::ALLOCATION_DESC allocation_descriptor{
-			    .Flags = AllocationFlags(flags),
-			    .HeapType = HeapType(flags),
-			    .ExtraHeapFlags = D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS
-			};
-			auto resource_descriptor =
-			    CD3DX12_RESOURCE_DESC::Buffer(size_in_bytes, NativeResourceFlags(flags));
-			Microsoft::WRL::ComPtr<D3D12MA::Allocation> allocation;
-			d3d12::ThrowIfFailed(logical_device->memory_allocator->CreateResource(
-			    &allocation_descriptor,
-			    &resource_descriptor,
-			    InitialState(flags),
-			    nullptr,
-			    &allocation,
-			    IID_NULL,
-			    nullptr
-			));
-			TraceAllocation(logical_device->memory_allocator);
 			return MakeResource(
-			    d3d12::Resource{
-			        logical_device->resource_descriptor_storage,
-			        logical_device->render_target_descriptors,
-			        logical_device->depth_stencil_descriptors,
-			        std::move(allocation)
-			    },
+			    AllocateBufferResource(logical_device, size_in_bytes, flags),
 			    size_in_bytes,
 			    flags
 			);
 		}
 	};
+
+	template <> struct CreateAccelerationStructure<d3d12::LogicalDevice> {
+		d3d12::LogicalDevice* logical_device;
+
+		AccelerationStructureBuildResources Allocate(
+		    D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE type,
+		    std::uint32_t count,
+		    D3D12_GPU_VIRTUAL_ADDRESS instance_input = 0u
+		) const {
+			auto device = logical_device->rm_tracker.GetDevice();
+			Microsoft::WRL::ComPtr<ID3D12Device5> ray_device;
+			D3D12_FEATURE_DATA_D3D12_OPTIONS5 options{};
+			if (FAILED(device.As(&ray_device)) ||
+			    FAILED(device->CheckFeatureSupport(
+			        D3D12_FEATURE_D3D12_OPTIONS5,
+			        &options,
+			        sizeof(options)
+			    )) ||
+			    options.RaytracingTier == D3D12_RAYTRACING_TIER_NOT_SUPPORTED) {
+				throw std::runtime_error(
+				    "D3D12 acceleration structures are unsupported by this device"
+				);
+			}
+			auto geometry = d3d12::AccelerationGeometry(0u, count);
+			D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS input{};
+			input.Type = type;
+			input.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE;
+			input.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
+			if (type == D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL) {
+				input.NumDescs = 1u;
+				input.pGeometryDescs = &geometry;
+			} else {
+				input.NumDescs = count;
+				input.InstanceDescs = instance_input;
+			}
+			D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO sizes{};
+			ray_device->GetRaytracingAccelerationStructurePrebuildInfo(&input, &sizes);
+			if (!sizes.ResultDataMaxSizeInBytes || !sizes.ScratchDataSizeInBytes) {
+				throw std::invalid_argument("D3D12 could not size the acceleration structure");
+			}
+			CreateBuffer<d3d12::LogicalDevice> Create{logical_device};
+			ResourceFlags const flags{
+			    ResourceFlagBits::DeviceLocal,
+			    ResourceFlagBits::AccelerationStructure
+			};
+			auto native =
+			    AllocateBufferResource(logical_device, sizes.ResultDataMaxSizeInBytes, flags);
+			native.acceleration = d3d12::Resource::AccelerationState{
+			    type,
+			    count,
+			    sizes.ScratchDataSizeInBytes,
+			    instance_input
+			};
+			auto scratch = Create(
+			    sizes.ScratchDataSizeInBytes,
+			    ResourceFlags{
+			        ResourceFlagBits::DeviceLocal,
+			        ResourceFlagBits::AccelerationStructureScratch
+			    }
+			);
+			return {
+			    MakeResource(std::move(native), sizes.ResultDataMaxSizeInBytes, flags),
+			    std::move(scratch),
+			    {}
+			};
+		}
+
+		AccelerationStructureBuildResources operator()(std::uint32_t vertex_count) const {
+			return Allocate(
+			    D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL,
+			    vertex_count / 3u
+			);
+		}
+	};
+	/** @brief Validates same-device BLAS instances and creates their packed d3d12 TLAS resources. */
+	AccelerationStructureBuildResources CreateTopLevelAccelerationStructure(
+	    d3d12::LogicalDevice* logical_device,
+	    std::span<AccelerationStructureInstance const> instances
+	) {
+		if (!logical_device || instances.empty() || instances.size() > ~std::uint32_t{0}) {
+			throw std::invalid_argument("A TLAS requires a valid device and non-empty instances");
+		}
+		for (auto const& instance : instances) {
+			if (!instance.bottom_level || instance.instance_id >= (1u << 24u) ||
+			    instance.hit_group_offset >= (1u << 24u)) {
+				throw std::invalid_argument("Invalid TLAS instance");
+			}
+		}
+		CreateAccelerationStructure<d3d12::LogicalDevice> Create{logical_device};
+		auto device = logical_device->rm_tracker.GetDevice();
+		std::vector<D3D12_RAYTRACING_INSTANCE_DESC> packed;
+		packed.reserve(instances.size());
+		for (auto const& instance : instances) {
+			auto const* resource = instance.bottom_level;
+			auto const* native = resource && resource->m_impl ?
+			    std::get_if<d3d12::Resource>(&resource->m_impl->native) :
+			    nullptr;
+			Microsoft::WRL::ComPtr<ID3D12Device> owner;
+			if (!native || !native->acceleration ||
+			    native->acceleration->type !=
+			        D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL ||
+			    FAILED(native->allocation->GetResource()->GetDevice(IID_PPV_ARGS(&owner))) ||
+			    owner.Get() != device.Get()) {
+				throw std::invalid_argument(
+				    "A D3D12 TLAS instance requires a BLAS from the same device"
+				);
+			}
+			D3D12_RAYTRACING_INSTANCE_DESC entry{};
+			for (std::size_t row = 0; row < 3; ++row) {
+				for (std::size_t col = 0; col < 4; ++col) {
+					entry.Transform[row][col] = instance.transform[row * 4 + col];
+				}
+			}
+			entry.InstanceID = instance.instance_id;
+			entry.InstanceMask = instance.mask;
+			entry.InstanceContributionToHitGroupIndex = instance.hit_group_offset;
+			entry.Flags = D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE;
+			entry.AccelerationStructure = native->allocation->GetResource()->GetGPUVirtualAddress();
+			packed.push_back(entry);
+		}
+		auto bytes = std::as_bytes(std::span(packed));
+		ResourceFlags const flags{
+		    ResourceFlagBits::HostVisible,
+		    ResourceFlagBits::AccelerationStructureInput
+		};
+		auto native_input = AllocateBufferResource(logical_device, bytes.size(), flags);
+		auto address = native_input.allocation->GetResource()->GetGPUVirtualAddress();
+		auto input = MakeResource(std::move(native_input), bytes.size(), flags);
+		{
+			auto mapping = input.Map({0u, bytes.size()});
+			mapping.Write(bytes);
+		}
+		auto result = Create.Allocate(
+		    D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL,
+		    static_cast<std::uint32_t>(instances.size()),
+		    address
+		);
+		result.instance_input = std::move(input);
+		return result;
+	}
 
 	template <> struct CreateTexture<d3d12::LogicalDevice> {
 		d3d12::LogicalDevice* logical_device;
@@ -821,11 +972,11 @@ namespace fyuu_rhi {
 		    std::size_t depth_or_array_layers,
 		    std::size_t mip_levels,
 		    ResourceFlags const& flags,
-			TextureClearValue const& clear_value
+		    TextureClearValue const& clear_value
 		) const {
 			auto default_clear_value = ResolveTextureClearValue(flags, clear_value);
 			using Bits = ResourceFlagBits;
-			if (flags.TestMultipleInRange(Bits::Texture1D, Bits::Texture3D)) {
+			if (flags.HasMultipleInRange(Bits::Texture1D, Bits::Texture3D)) {
 				throw std::invalid_argument("A D3D12 texture must have one dimension");
 			}
 
@@ -839,7 +990,7 @@ namespace fyuu_rhi {
 			auto resource_flags = NativeResourceFlags(flags);
 			auto texture_layout = TextureLayout(flags);
 			CD3DX12_RESOURCE_DESC resource_descriptor;
-			if (flags.Test(Bits::Texture1D)) {
+			if (flags.Contains(Bits::Texture1D)) {
 				resource_descriptor = CD3DX12_RESOURCE_DESC::Tex1D(
 				    format,
 				    width,
@@ -848,7 +999,7 @@ namespace fyuu_rhi {
 				    resource_flags,
 				    texture_layout
 				);
-			} else if (flags.Test(Bits::Texture3D)) {
+			} else if (flags.Contains(Bits::Texture3D)) {
 				resource_descriptor = CD3DX12_RESOURCE_DESC::Tex3D(
 				    format,
 				    width,
@@ -873,7 +1024,7 @@ namespace fyuu_rhi {
 			}
 
 			/// @brief Matching defaults enable fast clears without initializing texture contents.
-			D3D12_CLEAR_VALUE optimized_clear{ .Format = format };
+			D3D12_CLEAR_VALUE optimized_clear{.Format = format};
 			D3D12_CLEAR_VALUE const* optimized_clear_pointer = nullptr;
 			if (auto color = std::get_if<ColorClearValue>(&default_clear_value)) {
 				optimized_clear.Color[0] = color->red;
@@ -882,22 +1033,20 @@ namespace fyuu_rhi {
 				optimized_clear.Color[3] = color->alpha;
 				optimized_clear_pointer = &optimized_clear;
 			} else if (auto depth = std::get_if<DepthStencilClearValue>(&default_clear_value)) {
-				optimized_clear.DepthStencil = { depth->depth, static_cast<UINT8>(depth->stencil) };
+				optimized_clear.DepthStencil = {depth->depth, static_cast<UINT8>(depth->stencil)};
 				optimized_clear_pointer = &optimized_clear;
 			}
 			Microsoft::WRL::ComPtr<D3D12MA::Allocation> allocation;
-			d3d12::ThrowIfFailed(
-				logical_device->memory_allocator->CreateResource(
-					&allocation_descriptor,
-					&resource_descriptor,
-					InitialState(flags),
-					optimized_clear_pointer,
-					&allocation,
-					IID_NULL,
-					nullptr
-				)
-			);
-			TraceAllocation(logical_device->memory_allocator);
+			d3d12::ThrowIfFailed(logical_device->memory_allocator->CreateResource(
+			    &allocation_descriptor,
+			    &resource_descriptor,
+			    InitialState(flags),
+			    optimized_clear_pointer,
+			    &allocation,
+			    IID_NULL,
+			    nullptr
+			));
+			TraceAllocation(logical_device->memory_allocator, logical_device->log);
 			return MakeResource(
 			    d3d12::Resource{
 			        logical_device->resource_descriptor_storage,
@@ -912,7 +1061,7 @@ namespace fyuu_rhi {
 			        .mip_levels = static_cast<std::uint32_t>(mip_levels)
 			    },
 			    flags,
-				default_clear_value
+			    default_clear_value
 			);
 		}
 	};
@@ -952,6 +1101,25 @@ namespace fyuu_rhi {
 
 		Pipeline operator()(pipeline::GraphicsPipelineDescriptor const& descriptor) const {
 			auto device = logical_device->rm_tracker.GetDevice();
+			using EntryPoint = pipeline::SlangPipelineProgramDescriptor::EntryPoint;
+			bool const mesh = std::ranges::contains(
+			    descriptor.program.entry_points,
+			    pipeline::Stage::Mesh,
+			    &EntryPoint::stage
+			);
+			Microsoft::WRL::ComPtr<ID3D12Device2> mesh_device;
+			if (mesh) {
+				D3D12_FEATURE_DATA_D3D12_OPTIONS7 options{};
+				if (FAILED(device->CheckFeatureSupport(
+				        D3D12_FEATURE_D3D12_OPTIONS7,
+				        &options,
+				        sizeof(options)
+				    )) ||
+				    options.MeshShaderTier == D3D12_MESH_SHADER_TIER_NOT_SUPPORTED) {
+					throw std::runtime_error("D3D12 mesh shaders are unsupported by this device");
+				}
+				d3d12::ThrowIfFailed(device.As(&mesh_device));
+			}
 			slang::TargetDesc target{.format = SLANG_DXIL};
 			auto adapter = d3d12::GetPhysicalDevice(device);
 			DXGI_ADAPTER_DESC1 adapter_desc{};
@@ -966,14 +1134,28 @@ namespace fyuu_rhi {
 			    driver[2],
 			    driver[3]
 			);
-			shader::SlangProgram program(target, descriptor.program, cache_tag, DXILProfile(device));
+			shader::SlangProgram program(
+			    *logical_device->cache,
+			    logical_device->log,
+			    target,
+			    descriptor.program,
+			    cache_tag,
+			    DXILProfile(device)
+			);
 
 			auto bindings = pipeline::MakePipelineBindingMetadata(program.GetInterface());
 			auto constant_ranges = MakeConstantRanges(program.GetInterface());
-			auto root_signature = CreateRootSignature(device, program.GetInterface());
+			auto root_signature = CreateRootSignature(
+			    device,
+			    *logical_device->cache,
+			    logical_device->log,
+			    program.GetInterface()
+			);
 			auto primitive_topology = MapTopology(descriptor.primitive.topology);
 
 			D3D12_GRAPHICS_PIPELINE_STATE_DESC native{};
+			D3D12_SHADER_BYTECODE task_shader{};
+			D3D12_SHADER_BYTECODE mesh_shader{};
 			native.pRootSignature = root_signature.Get();
 			for (auto const& entry : program.GetEntryPoints()) {
 				D3D12_SHADER_BYTECODE bytecode{entry.code.data(), entry.code.size()};
@@ -994,17 +1176,18 @@ namespace fyuu_rhi {
 						native.GS = bytecode;
 						break;
 					case pipeline::Stage::Task:
+						task_shader = bytecode;
+						break;
 					case pipeline::Stage::Mesh:
-						throw std::invalid_argument(
-						    "Mesh pipelines require the D3D12 pipeline-state stream path"
-						);
+						mesh_shader = bytecode;
+						break;
 					default:
 						throw std::invalid_argument(
 						    "A compute entry point cannot be used by a graphics pipeline"
 						);
 				}
 			}
-			if (!native.VS.pShaderBytecode) {
+			if (!mesh && !native.VS.pShaderBytecode) {
 				throw std::invalid_argument("D3D12 graphics pipeline has no vertex entry point");
 			}
 
@@ -1039,7 +1222,8 @@ namespace fyuu_rhi {
 				        .SemanticName = reflected->semantic_name.c_str(),
 				        .SemanticIndex = reflected->semantic_index,
 				        .Format = attribute.format == ResourceFlagBits::R32G32B32Float ?
-				            DXGI_FORMAT_R32G32B32_FLOAT : MapFormat(attribute.format),
+				            DXGI_FORMAT_R32G32B32_FLOAT :
+				            MapFormat(attribute.format),
 				        .InputSlot = attribute.slot,
 				        .AlignedByteOffset = attribute.offset,
 				        .InputSlotClass = buffer->input_rate == pipeline::VertexInputRate::Vertex ?
@@ -1149,50 +1333,61 @@ namespace fyuu_rhi {
 				(pso_hash.update(&values, sizeof(values)), ...);
 			};
 			fields(
-				native.BlendState.AlphaToCoverageEnable,
-				native.BlendState.IndependentBlendEnable
+			    native.BlendState.AlphaToCoverageEnable,
+			    native.BlendState.IndependentBlendEnable
 			);
 			for (auto const& blend_target : native.BlendState.RenderTarget) {
 				fields(
-					blend_target.BlendEnable, blend_target.LogicOpEnable, blend_target.SrcBlend,
-					blend_target.DestBlend, blend_target.BlendOp, blend_target.SrcBlendAlpha,
-					blend_target.DestBlendAlpha, blend_target.BlendOpAlpha, blend_target.LogicOp,
-					blend_target.RenderTargetWriteMask
+				    blend_target.BlendEnable,
+				    blend_target.LogicOpEnable,
+				    blend_target.SrcBlend,
+				    blend_target.DestBlend,
+				    blend_target.BlendOp,
+				    blend_target.SrcBlendAlpha,
+				    blend_target.DestBlendAlpha,
+				    blend_target.BlendOpAlpha,
+				    blend_target.LogicOp,
+				    blend_target.RenderTargetWriteMask
 				);
 			}
 			fields(
-				native.SampleMask,
-				native.RasterizerState.FillMode,
-				native.RasterizerState.CullMode,
-				native.RasterizerState.FrontCounterClockwise,
-				native.RasterizerState.DepthBias,
-				native.RasterizerState.DepthBiasClamp,
-				native.RasterizerState.SlopeScaledDepthBias,
-				native.RasterizerState.DepthClipEnable,
-				native.RasterizerState.MultisampleEnable,
-				native.RasterizerState.AntialiasedLineEnable,
-				native.RasterizerState.ForcedSampleCount,
-				native.RasterizerState.ConservativeRaster,
-				native.DepthStencilState.DepthEnable,
-				native.DepthStencilState.DepthWriteMask,
-				native.DepthStencilState.DepthFunc,
-				native.DepthStencilState.StencilEnable,
-				native.DepthStencilState.StencilReadMask,
-				native.DepthStencilState.StencilWriteMask,
-				native.InputLayout.NumElements,
-				native.IBStripCutValue,
-				native.PrimitiveTopologyType,
-				native.NumRenderTargets,
-				native.DSVFormat,
-				native.SampleDesc.Count,
-				native.SampleDesc.Quality,
-				native.NodeMask,
-				native.Flags
+			    native.SampleMask,
+			    native.RasterizerState.FillMode,
+			    native.RasterizerState.CullMode,
+			    native.RasterizerState.FrontCounterClockwise,
+			    native.RasterizerState.DepthBias,
+			    native.RasterizerState.DepthBiasClamp,
+			    native.RasterizerState.SlopeScaledDepthBias,
+			    native.RasterizerState.DepthClipEnable,
+			    native.RasterizerState.MultisampleEnable,
+			    native.RasterizerState.AntialiasedLineEnable,
+			    native.RasterizerState.ForcedSampleCount,
+			    native.RasterizerState.ConservativeRaster,
+			    native.DepthStencilState.DepthEnable,
+			    native.DepthStencilState.DepthWriteMask,
+			    native.DepthStencilState.DepthFunc,
+			    native.DepthStencilState.StencilEnable,
+			    native.DepthStencilState.StencilReadMask,
+			    native.DepthStencilState.StencilWriteMask,
+			    native.InputLayout.NumElements,
+			    native.IBStripCutValue,
+			    native.PrimitiveTopologyType,
+			    native.NumRenderTargets,
+			    native.DSVFormat,
+			    native.SampleDesc.Count,
+			    native.SampleDesc.Quality,
+			    native.NodeMask,
+			    native.Flags
 			);
-			for (auto const* face : {&native.DepthStencilState.FrontFace, &native.DepthStencilState.BackFace}) {
+			for (
+			    auto const* face :
+			    {&native.DepthStencilState.FrontFace, &native.DepthStencilState.BackFace}
+			) {
 				fields(
-					face->StencilFailOp, face->StencilDepthFailOp,
-					face->StencilPassOp, face->StencilFunc
+				    face->StencilFailOp,
+				    face->StencilDepthFailOp,
+				    face->StencilPassOp,
+				    face->StencilFunc
 				);
 			}
 			for (auto format : native.RTVFormats) {
@@ -1203,26 +1398,56 @@ namespace fyuu_rhi {
 				fields(length);
 				pso_hash.update(element.SemanticName, length);
 				fields(
-					element.SemanticIndex, element.Format, element.InputSlot,
-					element.AlignedByteOffset, element.InputSlotClass,
-					element.InstanceDataStepRate
+				    element.SemanticIndex,
+				    element.Format,
+				    element.InputSlot,
+				    element.AlignedByteOffset,
+				    element.InputSlotClass,
+				    element.InstanceDataStepRate
 				);
 			}
-			auto pso_path = cache::GetCacheFilePath(
+			auto pso_path = logical_device->cache->GetCacheFilePath(
 			    std::format("d3d12-graphics-pso-{:016x}.bin", pso_hash.result()),
-				"d3d12",
-				"graphics",
-				descriptor.program.modules.front().name
+			    "d3d12",
+			    "graphics",
+			    descriptor.program.modules.front().name
 			);
 			auto cached_pso = cache::ReadFile(pso_path);
 			native.CachedPSO = {cached_pso.data(), cached_pso.size()};
 
 			Microsoft::WRL::ComPtr<ID3D12PipelineState> pso;
-			auto creation_result = device->CreateGraphicsPipelineState(&native, IID_PPV_ARGS(&pso));
+			auto CreateState = [&]() {
+				if (!mesh) {
+					return device->CreateGraphicsPipelineState(&native, IID_PPV_ARGS(&pso));
+				}
+				D3DX12_MESH_SHADER_PIPELINE_STATE_DESC mesh_desc{
+				    .pRootSignature = native.pRootSignature,
+				    .AS = task_shader,
+				    .MS = mesh_shader,
+				    .PS = native.PS,
+				    .BlendState = native.BlendState,
+				    .SampleMask = native.SampleMask,
+				    .RasterizerState = native.RasterizerState,
+				    .DepthStencilState = native.DepthStencilState,
+				    .PrimitiveTopologyType = native.PrimitiveTopologyType,
+				    .NumRenderTargets = native.NumRenderTargets,
+				    .RTVFormats = {},
+				    .DSVFormat = native.DSVFormat,
+				    .SampleDesc = native.SampleDesc,
+				    .NodeMask = native.NodeMask,
+				    .CachedPSO = native.CachedPSO,
+				    .Flags = native.Flags
+				};
+				std::ranges::copy(native.RTVFormats, mesh_desc.RTVFormats);
+				CD3DX12_PIPELINE_MESH_STATE_STREAM stream(mesh_desc);
+				D3D12_PIPELINE_STATE_STREAM_DESC stream_desc{sizeof(stream), &stream};
+				return mesh_device->CreatePipelineState(&stream_desc, IID_PPV_ARGS(&pso));
+			};
+			auto creation_result = CreateState();
 			if (FAILED(creation_result) && !cached_pso.empty()) {
 				native.CachedPSO = {};
 				cached_pso.clear();
-				creation_result = device->CreateGraphicsPipelineState(&native, IID_PPV_ARGS(&pso));
+				creation_result = CreateState();
 			}
 			d3d12::ThrowIfFailed(creation_result);
 			if (cached_pso.empty()) {
@@ -1232,8 +1457,8 @@ namespace fyuu_rhi {
 					// A PSO cache is only an optimization. A read-only or unavailable
 					// cache directory must not invalidate an already-created pipeline.
 					(void)cache::WriteFileAtomically(
-						pso_path,
-						std::span<std::byte const>(begin, blob->GetBufferSize())
+					    pso_path,
+					    std::span<std::byte const>(begin, blob->GetBufferSize())
 					);
 				}
 			}
@@ -1246,7 +1471,198 @@ namespace fyuu_rhi {
 			        std::move(bindings),
 			        std::move(constant_ranges),
 			        primitive_topology,
-			        false
+			        false,
+			        mesh
+			    }
+			);
+		}
+	};
+
+	template <> struct CreateRayTracingPipeline<d3d12::LogicalDevice> {
+		d3d12::LogicalDevice* logical_device;
+
+		Pipeline operator()(pipeline::RayTracingPipelineDescriptor const& descriptor) const {
+			using Microsoft::WRL::ComPtr;
+			using pipeline::Stage;
+			auto device = logical_device->rm_tracker.GetDevice();
+			D3D12_FEATURE_DATA_D3D12_OPTIONS5 options{};
+			ComPtr<ID3D12Device5> ray_device;
+			if (FAILED(device->CheckFeatureSupport(
+			        D3D12_FEATURE_D3D12_OPTIONS5,
+			        &options,
+			        sizeof(options)
+			    )) ||
+			    options.RaytracingTier == D3D12_RAYTRACING_TIER_NOT_SUPPORTED ||
+			    FAILED(device.As(&ray_device))) {
+				throw std::runtime_error(
+				    "D3D12 ray tracing pipelines are unsupported by this device"
+				);
+			}
+			if (descriptor.max_recursion_depth == 0u ||
+			    descriptor.max_recursion_depth >
+			        D3D12_RAYTRACING_MAX_DECLARABLE_TRACE_RECURSION_DEPTH ||
+			    descriptor.max_attribute_size > D3D12_RAYTRACING_MAX_ATTRIBUTE_SIZE_IN_BYTES) {
+				throw std::out_of_range(
+				    "Ray tracing recursion depth or attribute size exceeds D3D12 limits"
+				);
+			}
+			shader::SlangProgram program(
+			    *logical_device->cache,
+			    logical_device->log,
+			    slang::TargetDesc{.format = SLANG_DXIL},
+			    descriptor.program,
+			    "d3d12-ray-tracing",
+			    DXILProfile(device)
+			);
+			auto root = CreateRootSignature(
+			    device,
+			    *logical_device->cache,
+			    logical_device->log,
+			    program.GetInterface()
+			);
+			auto const entries = program.GetEntryPoints();
+			std::vector<std::wstring> original_names;
+			std::vector<std::wstring> names;
+			original_names.reserve(entries.size());
+			names.reserve(entries.size());
+			for (std::size_t i = 0; i < entries.size(); ++i) {
+				original_names.push_back(boost::locale::conv::utf_to_utf<wchar_t>(entries[i].name));
+				names.push_back(std::format(L"fyuu_entry_{}", i));
+			}
+
+			std::vector<D3D12_EXPORT_DESC> exports(entries.size());
+			std::vector<D3D12_DXIL_LIBRARY_DESC> libraries(entries.size());
+			std::vector<D3D12_STATE_SUBOBJECT> subobjects;
+			subobjects.reserve(entries.size() + descriptor.hit_groups.size() + 3u);
+			for (std::size_t i = 0; i < entries.size(); ++i) {
+				exports[i] = {names[i].c_str(), original_names[i].c_str(), D3D12_EXPORT_FLAG_NONE};
+				libraries[i] = {{entries[i].code.data(), entries[i].code.size()}, 1u, &exports[i]};
+				subobjects.push_back({D3D12_STATE_SUBOBJECT_TYPE_DXIL_LIBRARY, &libraries[i]});
+			}
+			std::vector<std::wstring> hit_names;
+			std::vector<D3D12_HIT_GROUP_DESC> hit_groups;
+			hit_names.reserve(descriptor.hit_groups.size());
+			hit_groups.reserve(descriptor.hit_groups.size());
+			auto Import = [&names](auto const& index) {
+				return index ? names[*index].c_str() : nullptr;
+			};
+			for (auto const& group : descriptor.hit_groups) {
+				hit_names.push_back(std::format(L"fyuu_hit_{}", hit_names.size()));
+				hit_groups.push_back(
+				    {.HitGroupExport = hit_names.back().c_str(),
+					 .Type = group.intersection ? D3D12_HIT_GROUP_TYPE_PROCEDURAL_PRIMITIVE :
+					                              D3D12_HIT_GROUP_TYPE_TRIANGLES,
+					 .AnyHitShaderImport = Import(group.any_hit),
+					 .ClosestHitShaderImport = Import(group.closest_hit),
+					 .IntersectionShaderImport = Import(group.intersection)}
+				);
+				subobjects.push_back({D3D12_STATE_SUBOBJECT_TYPE_HIT_GROUP, &hit_groups.back()});
+			}
+			D3D12_GLOBAL_ROOT_SIGNATURE global_root{root.Get()};
+			D3D12_RAYTRACING_SHADER_CONFIG shader_config{
+			    descriptor.max_payload_size,
+			    descriptor.max_attribute_size
+			};
+			D3D12_RAYTRACING_PIPELINE_CONFIG pipeline_config{descriptor.max_recursion_depth};
+			subobjects.push_back({D3D12_STATE_SUBOBJECT_TYPE_GLOBAL_ROOT_SIGNATURE, &global_root});
+			subobjects.push_back(
+			    {D3D12_STATE_SUBOBJECT_TYPE_RAYTRACING_SHADER_CONFIG, &shader_config}
+			);
+			subobjects.push_back(
+			    {D3D12_STATE_SUBOBJECT_TYPE_RAYTRACING_PIPELINE_CONFIG, &pipeline_config}
+			);
+			D3D12_STATE_OBJECT_DESC state_desc{
+			    D3D12_STATE_OBJECT_TYPE_RAYTRACING_PIPELINE,
+			    static_cast<UINT>(subobjects.size()),
+			    subobjects.data()
+			};
+			ComPtr<ID3D12StateObject> state;
+			d3d12::ThrowIfFailed(ray_device->CreateStateObject(&state_desc, IID_PPV_ARGS(&state)));
+			ComPtr<ID3D12StateObjectProperties> properties;
+			d3d12::ThrowIfFailed(state.As(&properties));
+
+			std::vector<wchar_t const*> records[4];
+			for (std::size_t i = 0; i < entries.size(); ++i) {
+				switch (entries[i].stage) {
+					case Stage::RayGeneration:
+						records[0].push_back(names[i].c_str());
+						break;
+					case Stage::Miss:
+						records[1].push_back(names[i].c_str());
+						break;
+					case Stage::Callable:
+						records[3].push_back(names[i].c_str());
+						break;
+					default:
+						break;
+				}
+			}
+			for (auto const& name : hit_names) {
+				records[2].push_back(name.c_str());
+			}
+			constexpr UINT64 stride = D3D12_SHADER_IDENTIFIER_SIZE_IN_BYTES;
+			constexpr UINT64 alignment = D3D12_RAYTRACING_SHADER_TABLE_BYTE_ALIGNMENT;
+			auto AlignedSize = [](UINT64 size) {
+				return (size + alignment - 1u) & ~(alignment - 1u);
+			};
+			std::vector<std::byte> table;
+			UINT64 offsets[4]{};
+			for (std::size_t i = 0; i < std::size(records); ++i) {
+				offsets[i] = table.size();
+				for (auto const* name : records[i]) {
+					auto const* id =
+					    static_cast<std::byte const*>(properties->GetShaderIdentifier(name));
+					if (!id) {
+						throw std::runtime_error(
+						    "D3D12 did not provide a ray tracing shader identifier"
+						);
+					}
+					table.insert(table.end(), id, id + stride);
+				}
+				table.resize(static_cast<std::size_t>(AlignedSize(table.size())));
+			}
+			CD3DX12_HEAP_PROPERTIES const heap(D3D12_HEAP_TYPE_UPLOAD);
+			auto const buffer = CD3DX12_RESOURCE_DESC::Buffer(table.size());
+			ComPtr<ID3D12Resource> shader_table;
+			d3d12::ThrowIfFailed(device->CreateCommittedResource(
+			    &heap,
+			    D3D12_HEAP_FLAG_NONE,
+			    &buffer,
+			    D3D12_RESOURCE_STATE_GENERIC_READ,
+			    nullptr,
+			    IID_PPV_ARGS(&shader_table)
+			));
+			D3D12_RANGE const no_reads{};
+			void* mapping = nullptr;
+			d3d12::ThrowIfFailed(shader_table->Map(0, &no_reads, &mapping));
+			std::ranges::copy(table, static_cast<std::byte*>(mapping));
+			D3D12_RANGE const written{0, table.size()};
+			shader_table->Unmap(0, &written);
+			auto const address = shader_table->GetGPUVirtualAddress();
+			auto TableRange = [&](std::size_t index) -> D3D12_GPU_VIRTUAL_ADDRESS_RANGE_AND_STRIDE {
+				if (records[index].empty()) {
+					return {};
+				}
+				return {address + offsets[index], stride * records[index].size(), stride};
+			};
+			return MakePipeline(
+			    d3d12::Pipeline{
+			        .resource_descriptors = logical_device->resource_descriptors,
+			        .sampler_descriptors = logical_device->sampler_descriptors,
+			        .root_signature = std::move(root),
+			        .bindings = pipeline::MakePipelineBindingMetadata(program.GetInterface()),
+			        .constant_ranges = MakeConstantRanges(program.GetInterface()),
+			        .compute = true,
+			        .ray_tracing = d3d12::Pipeline::RayTracingState{
+			            std::move(state),
+			            std::move(shader_table),
+			            D3D12_DISPATCH_RAYS_DESC{
+			                .RayGenerationShaderRecord = {address, stride},
+			                .MissShaderTable = TableRange(1),
+			                .HitGroupTable = TableRange(2),
+			                .CallableShaderTable = TableRange(3)
+			            }
+			        }
 			    }
 			);
 		}
@@ -1271,11 +1687,23 @@ namespace fyuu_rhi {
 			    driver[2],
 			    driver[3]
 			);
-			shader::SlangProgram program(target, descriptor.program, cache_tag, DXILProfile(device));
+			shader::SlangProgram program(
+			    *logical_device->cache,
+			    logical_device->log,
+			    target,
+			    descriptor.program,
+			    cache_tag,
+			    DXILProfile(device)
+			);
 
 			auto bindings = pipeline::MakePipelineBindingMetadata(program.GetInterface());
 			auto constant_ranges = MakeConstantRanges(program.GetInterface());
-			auto root_signature = CreateRootSignature(device, program.GetInterface());
+			auto root_signature = CreateRootSignature(
+			    device,
+			    *logical_device->cache,
+			    logical_device->log,
+			    program.GetInterface()
+			);
 
 			D3D12_COMPUTE_PIPELINE_STATE_DESC native{};
 			native.pRootSignature = root_signature.Get();
@@ -1310,11 +1738,11 @@ namespace fyuu_rhi {
 			pso_hash.update(cache_tag.data(), cache_tag.size());
 			pso_hash.update(&native.NodeMask, sizeof(native.NodeMask));
 			pso_hash.update(&native.Flags, sizeof(native.Flags));
-			auto pso_path = cache::GetCacheFilePath(
+			auto pso_path = logical_device->cache->GetCacheFilePath(
 			    std::format("d3d12-compute-pso-{:016x}.bin", pso_hash.result()),
-				"d3d12",
-				"compute",
-				descriptor.program.modules.front().name
+			    "d3d12",
+			    "compute",
+			    descriptor.program.modules.front().name
 			);
 			auto cached_pso = cache::ReadFile(pso_path);
 			native.CachedPSO = {cached_pso.data(), cached_pso.size()};
@@ -1332,8 +1760,8 @@ namespace fyuu_rhi {
 				if (SUCCEEDED(pso->GetCachedBlob(&blob)) && blob) {
 					auto begin = static_cast<std::byte const*>(blob->GetBufferPointer());
 					(void)cache::WriteFileAtomically(
-						pso_path,
-						std::span<std::byte const>(begin, blob->GetBufferSize())
+					    pso_path,
+					    std::span<std::byte const>(begin, blob->GetBufferSize())
 					);
 				}
 			}

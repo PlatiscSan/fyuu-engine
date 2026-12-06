@@ -11,13 +11,12 @@ module;
 #include <functional>
 #include <iterator>
 
-#include <type_traits>
-
 #include <string>
 
 #include <limits>
 
 #include <cstdint>
+#include <type_traits>
 
 #include <array>
 
@@ -31,6 +30,7 @@ module;
 #include <optional>
 #include <variant>
 
+#include <concepts>
 #include <ranges>
 #include <span>
 
@@ -57,6 +57,7 @@ module fyuu_rhi:webgpu_command_scheduler;
 #if defined(__cpp_lib_modules)
 import std;
 #endif // defined(__cpp_lib_modules)
+import :native_operations;
 import :command_scheduler_dispatch;
 import :memory_pressure;
 import :command_scheduler_factory;
@@ -73,29 +74,10 @@ import :webgpu_data;
 import :webgpu_bc;
 import :webgpu_utility;
 
-extern "C" void ParallelFor(
-    std::size_t first,
-    std::size_t last,
-    void* function,
-    void (*invoke)(void*, std::size_t)
-);
-
 namespace {
 
 	using namespace fyuu_rhi;
 	using namespace fyuu_rhi::execution;
-
-	template <class Function>
-	void ParallelFor(std::size_t first, std::size_t last, Function&& function) {
-		::ParallelFor(
-		    first,
-		    last,
-		    std::addressof(function),
-		    [](void* erased_function, std::size_t index) {
-			    (*static_cast<std::remove_reference_t<Function>*>(erased_function))(index);
-		    }
-		);
-	}
 
 	wgpu::LoadOp NativeLoadOp(LoadOperation operation) noexcept {
 		switch (operation) {
@@ -141,7 +123,8 @@ namespace {
 
 	/** @brief Converts channel layout through linear views without decoding or encoding sRGB. */
 	wgpu::RenderPipeline CreatePresentationConversionPipeline(
-		wgpu::Device const& device, wgpu::TextureFormat format
+	    wgpu::Device const& device,
+	    wgpu::TextureFormat format
 	) {
 		constexpr char Code[] = R"(
 @group(0) @binding(0) var source: texture_2d<f32>;
@@ -157,16 +140,22 @@ namespace {
 		wgpu::ShaderModuleDescriptor shader{.nextInChain = &source};
 		auto module = device.CreateShaderModule(&shader);
 		wgpu::ColorTargetState target{.format = format};
-		wgpu::FragmentState fragment{.module = module, .entryPoint = "fs", .targetCount = 1u, .targets = &target};
+		wgpu::FragmentState
+		    fragment{.module = module, .entryPoint = "fs", .targetCount = 1u, .targets = &target};
 		wgpu::RenderPipelineDescriptor descriptor{
-			.vertex = {.module = module, .entryPoint = "vs"}, .fragment = &fragment};
+		    .vertex = {.module = module, .entryPoint = "vs"},
+		    .fragment = &fragment
+		};
 		return device.CreateRenderPipeline(&descriptor);
 	}
 
 	wgpu::Surface CreateSurface(wgpu::Instance const& instance, PlatformHandle const& handle) {
 #if defined(__EMSCRIPTEN__)
 		if (handle.empty() || handle.find('\0') != std::string::npos) {
-			throw std::invalid_argument("A browser presentation target requires a nonempty Canvas selector without embedded nulls");
+			throw std::invalid_argument(
+			    "A browser presentation target requires a nonempty Canvas selector without "
+			    "embedded nulls"
+			);
 		}
 		wgpu::EmscriptenSurfaceSourceCanvasHTMLSelector source;
 		source.selector = handle.c_str();
@@ -242,6 +231,7 @@ namespace fyuu_rhi::webgpu {
 		wgpu::Instance instance;
 		wgpu::Device device;
 		wgpu::CommandEncoder encoder;
+		webgpu::CommandSchedulerContext* context;
 		wgpu::RenderPassEncoder render_pass;
 		wgpu::ComputePassEncoder compute_pass;
 		wgpu::ComputePipeline compute_pipeline;
@@ -303,6 +293,9 @@ namespace fyuu_rhi::webgpu {
 		std::vector<SetPipelineConstants const*> pending_constants;
 		std::vector<ConstantState> constants;
 		std::vector<wgpu::Buffer> constant_buffers;
+		wgpu::Buffer constant_upload;
+		std::byte* constant_upload_data = nullptr;
+		std::uint64_t constant_upload_size = 0u;
 		/// @brief Recording-local mapped pages; each draw receives its own immutable slice.
 		std::byte* constant_page_data = nullptr;
 		std::uint64_t constant_page_capacity = 0u;
@@ -351,13 +344,12 @@ namespace fyuu_rhi::webgpu {
 			// Explicit zero offsets mean exactly the immutable base binding. Reuse
 			// its native group instead of copying entries and allocating another one.
 			if (std::ranges::all_of(dynamic_offsets, [](std::size_t offset) {
-				return offset == 0u;
-			}
-			)) {
+				    return offset == 0u;
+			    })) {
 				return group.impl;
 			}
 			if (dynamic_group_source == &group &&
-				std::ranges::equal(dynamic_group_offsets, dynamic_offsets)) {
+			    std::ranges::equal(dynamic_group_offsets, dynamic_offsets)) {
 				return dynamic_groups.back();
 			}
 			auto entries = group.entries;
@@ -372,10 +364,15 @@ namespace fyuu_rhi::webgpu {
 					        "WebGPU dynamic buffer offset exceeds the bound buffer"
 					    );
 				    }
-				    entries[binding.entry].offset = binding.base_offset + offset;
-				    entries[binding.entry].size = binding.size;
+				    if (binding.entry) {
+					    entries[*binding.entry].offset = binding.base_offset + offset;
+					    entries[*binding.entry].size = binding.size;
+				    }
 			    }
 			);
+			if (entries.empty()) {
+				return group.impl;
+			}
 			wgpu::BindGroupDescriptor descriptor{
 			    .layout = group.layout,
 			    .entryCount = entries.size(),
@@ -413,33 +410,35 @@ namespace fyuu_rhi::webgpu {
 			return *range;
 		}
 
-		/** @brief Copies one constant snapshot into an aligned recording-local page.
-		 * @note Pages grow with actual writes and never outlive the encoded work.
-		 * Distinct slices preserve earlier draws when constants are updated again.
-		 */
-		std::uint64_t UploadConstants(std::span<std::byte const> data) {
+		/** @brief Resolves the device's alignment and checks a uniform snapshot's padded size. */
+		std::uint64_t ConstantStride(std::size_t size) {
 			if (constant_alignment == 0u) {
 				wgpu::Limits limits;
-				if (!device.GetLimits(&limits)) {
+				if (device.GetLimits(&limits) != wgpu::Status::Success) {
 					throw std::runtime_error("Failed to query WebGPU constant-buffer limits");
 				}
 				constant_alignment = limits.minUniformBufferOffsetAlignment;
 				constant_max_buffer_size = limits.maxBufferSize;
 			}
-			if (data.size() > constant_max_buffer_size ||
-				constant_max_buffer_size - data.size() < constant_alignment - 1u) {
+			if (size > constant_max_buffer_size ||
+			    constant_max_buffer_size - size < constant_alignment - 1u) {
 				throw std::out_of_range("WebGPU constant snapshot exceeds the buffer limit");
 			}
-			auto stride = (data.size() + constant_alignment - 1u) /
-				constant_alignment * constant_alignment;
+			return (size + constant_alignment - 1u) / constant_alignment * constant_alignment;
+		}
+
+		/** @brief Stores snapshots that cannot use the cached page in transient uniform pages. */
+		std::uint64_t UploadConstants(std::span<std::byte const> data) {
+			auto stride = ConstantStride(data.size());
 			if (!constant_page_data || stride > constant_page_capacity - constant_page_offset) {
 				auto growth = constant_page_capacity > constant_max_buffer_size / 2u ?
-					constant_max_buffer_size : constant_page_capacity * 2u;
+				    constant_max_buffer_size :
+				    constant_page_capacity * 2u;
 				auto capacity = (std::max)(stride, growth);
 				wgpu::BufferDescriptor descriptor{
-					.usage = wgpu::BufferUsage::Uniform,
-					.size = capacity,
-					.mappedAtCreation = true
+				    .usage = wgpu::BufferUsage::Uniform,
+				    .size = capacity,
+				    .mappedAtCreation = true
 				};
 				auto buffer = device.CreateBuffer(&descriptor);
 				auto mapped = static_cast<std::byte*>(buffer.GetMappedRange());
@@ -457,12 +456,48 @@ namespace fyuu_rhi::webgpu {
 			return offset;
 		}
 
-		/** @brief Makes all constant pages usable by the GPU before encoder Finish. */
-		void FinishConstantUploads() {
+		/** @brief Uses the shared page for single-range snapshots that fit this batch. */
+		wgpu::BindGroup CachedConstants(
+			webgpu::Pipeline::ConstantRange const& range, std::span<std::byte const> data
+		) {
+			auto stride = ConstantStride(data.size());
+			constexpr auto capacity = webgpu::CommandSchedulerContext::s_constant_page_size;
+			if (capacity > constant_max_buffer_size || stride > capacity - constant_upload_size) {
+				return {};
+			}
+			if (!constant_upload) {
+				wgpu::BufferDescriptor descriptor{
+				    .usage = wgpu::BufferUsage::CopySrc,
+				    .size = capacity,
+				    .mappedAtCreation = true
+				};
+				constant_upload = device.CreateBuffer(&descriptor);
+				constant_upload_data = static_cast<std::byte*>(constant_upload.GetMappedRange());
+				if (!constant_upload_data) {
+					throw std::runtime_error("Failed to map the WebGPU constant upload page");
+				}
+			}
+			auto offset = constant_upload_size;
+			std::ranges::copy(data, constant_upload_data + offset);
+			constant_upload_size += stride;
+			return context->ConstantGroup(pipeline->bind_group_layouts[pipeline->constant_group],
+			    range.binding, offset, data.size());
+		}
+
+		/** @brief Unmaps transient pages and encodes the copy that must precede this batch. */
+		wgpu::CommandBuffer FinishConstantUploads() {
 			std::ranges::for_each(constant_buffers, [](auto const& buffer) {
 				buffer.Unmap();
 			});
 			constant_page_data = nullptr;
+			if (!constant_upload) {
+				return {};
+			}
+			constant_upload.Unmap();
+			auto upload_encoder = device.CreateCommandEncoder();
+			upload_encoder.CopyBufferToBuffer(constant_upload, 0u, context->m_constant_page, 0u,
+			    constant_upload_size);
+			return upload_encoder.Finish();
 		}
 
 		void SetConstants(SetPipelineConstants const& value) {
@@ -483,6 +518,13 @@ namespace fyuu_rhi::webgpu {
 				if (!render_pass && !compute_pass) {
 					pending_constants.emplace_back(&value);
 					return;
+				}
+
+				if (pipeline->constant_ranges.size() == 1u) {
+					if (auto group = CachedConstants(range, state->data)) {
+						ApplyBindGroup(pipeline->constant_group, group);
+						return;
+					}
 				}
 
 				std::vector<wgpu::BindGroupEntry> entries;
@@ -645,10 +687,10 @@ namespace fyuu_rhi::webgpu {
 			if (UsesDefaultClear(value)) {
 				auto resolved = value;
 				ResolveAttachmentClears(
-					resolved,
-					[this](std::size_t index) -> fyuu_rhi::TextureClearValue const& {
-						return resources[index].get().default_clear_value;
-					}
+				    resolved,
+				    [this](std::size_t index) -> fyuu_rhi::TextureClearValue const& {
+					    return resources[index].get().default_clear_value;
+				    }
 				);
 				(*this)(resolved);
 				return;
@@ -755,6 +797,9 @@ namespace fyuu_rhi::webgpu {
 				throw std::invalid_argument("WebGPU resource group space mismatch");
 			}
 			auto const& impl = BindGroup(group, value.additional_buffer_offsets);
+			if (!impl) {
+				return;
+			}
 			if (render_pass || compute_pass) {
 				ApplyBindGroup(value.space, impl);
 			} else {
@@ -768,11 +813,8 @@ namespace fyuu_rhi::webgpu {
 
 		void operator()(BindVertexBuffer const& value) {
 			auto const& buffer = BufferAt(value.resource);
-			auto binding = std::ranges::find(
-				vertex_bindings,
-				value.slot,
-				&VertexBufferPending::slot
-			);
+			auto binding =
+			    std::ranges::find(vertex_bindings, value.slot, &VertexBufferPending::slot);
 			if (binding != vertex_bindings.end()) {
 				if (binding->buffer.Get() == buffer.Get() && binding->offset == value.offset) {
 					return;
@@ -782,12 +824,7 @@ namespace fyuu_rhi::webgpu {
 				vertex_bindings.push_back({value.slot, buffer, value.offset});
 			}
 			if (render_pass) {
-				render_pass.SetVertexBuffer(
-				    value.slot,
-				    buffer,
-				    value.offset,
-				    wgpu::kWholeSize
-				);
+				render_pass.SetVertexBuffer(value.slot, buffer, value.offset, wgpu::kWholeSize);
 			}
 		}
 
@@ -795,21 +832,19 @@ namespace fyuu_rhi::webgpu {
 			auto const& buffer = BufferAt(value.resource);
 			auto format = NativeIndexFormat(value.type);
 			if (index_binding && index_binding->buffer.Get() == buffer.Get() &&
-				index_binding->format == format && index_binding->offset == value.offset) {
+			    index_binding->format == format && index_binding->offset == value.offset) {
 				return;
 			}
 			index_binding = IndexBufferPending{buffer, format, value.offset};
 			if (render_pass) {
-				render_pass.SetIndexBuffer(
-				    buffer,
-				    format,
-				    value.offset,
-				    wgpu::kWholeSize
-				);
+				render_pass.SetIndexBuffer(buffer, format, value.offset, wgpu::kWholeSize);
 			}
 		}
 
 		void operator()(Viewport const& value) {
+			if (value.clip_space == ClipSpace::YDown) {
+				throw std::invalid_argument("webgpu does not support the YDown clip-space convention");
+			}
 			if (render_pass) {
 				render_pass.SetViewport(
 				    value.x,
@@ -874,6 +909,18 @@ namespace fyuu_rhi::webgpu {
 			);
 		}
 
+		void operator()(DrawMeshTasks const&) {
+			throw std::runtime_error("DrawMeshTasks is unsupported by the WebGPU backend");
+		}
+
+		void operator()(BuildAccelerationStructure const&) {
+			throw std::runtime_error("Acceleration structures are unsupported by this backend");
+		}
+
+		void operator()(TraceRays const&) {
+			throw std::runtime_error("TraceRays is unsupported by this backend");
+		}
+
 		void operator()(Dispatch const& value) {
 			if (!compute_pass) {
 				wgpu::ComputePassDescriptor descriptor;
@@ -890,7 +937,9 @@ namespace fyuu_rhi::webgpu {
 					SetConstants(*constant);
 				});
 				pending_constants.clear();
-			} else if (compute_pipeline && applied_compute_pipeline.Get() != compute_pipeline.Get()) {
+			} else if (
+			    compute_pipeline && applied_compute_pipeline.Get() != compute_pipeline.Get()
+			) {
 				compute_pass.SetPipeline(compute_pipeline);
 				applied_compute_pipeline = compute_pipeline;
 			}
@@ -917,8 +966,12 @@ namespace fyuu_rhi::webgpu {
 			auto const& resource = resources[value.destination].get();
 			if (resource.bc.blocks) {
 				CopyBCBuffer(
-					encoder, resource, BufferAt(value.source), value.source_layout,
-					value.destination_region, true
+				    encoder,
+				    resource,
+				    BufferAt(value.source),
+				    value.source_layout,
+				    value.destination_region,
+				    true
 				);
 				DecodeBC(device, encoder, resource, value.destination_region.mip_level);
 				return;
@@ -950,8 +1003,12 @@ namespace fyuu_rhi::webgpu {
 			auto const& resource = resources[value.source].get();
 			if (resource.bc.blocks) {
 				CopyBCBuffer(
-					encoder, resource, BufferAt(value.destination), value.destination_layout,
-					value.source_region, false
+				    encoder,
+				    resource,
+				    BufferAt(value.destination),
+				    value.destination_layout,
+				    value.source_region,
+				    false
 				);
 				return;
 			}
@@ -982,8 +1039,11 @@ namespace fyuu_rhi::webgpu {
 			auto const& from = resources[value.source].get();
 			auto const& to = resources[value.destination].get();
 			if (from.bc.blocks || to.bc.blocks) {
-				if (!from.bc.blocks || !to.bc.blocks || BCCopyFormat(from.bc.format) != BCCopyFormat(to.bc.format)) {
-					throw std::invalid_argument("BC texture copies require matching compressed formats");
+				if (!from.bc.blocks || !to.bc.blocks ||
+				    BCCopyFormat(from.bc.format) != BCCopyFormat(to.bc.format)) {
+					throw std::invalid_argument(
+					    "BC texture copies require matching compressed formats"
+					);
 				}
 				auto bytes = BCBlockBytes(from.bc.format);
 				auto const& texture = std::get<wgpu::Texture>(from.impl);
@@ -992,29 +1052,36 @@ namespace fyuu_rhi::webgpu {
 				}
 				auto layout = BCMipLayout(texture, bytes, value.source_region.mip_level);
 				TextureDataLayout external{
-					layout.offset + (static_cast<std::uint64_t>(value.source_region.base_array_layer) * layout.rows +
-						value.source_region.offset_y / 4u) * layout.pitch + value.source_region.offset_x / 4u * bytes,
-					layout.pitch, layout.rows
+				    layout.offset +
+				        (static_cast<std::uint64_t>(value.source_region.base_array_layer) *
+						     layout.rows +
+						 value.source_region.offset_y / 4u) *
+				            layout.pitch +
+				        value.source_region.offset_x / 4u * bytes,
+				    layout.pitch,
+				    layout.rows
 				};
-				if (value.source_region.offset_x % 4u != 0u || value.source_region.offset_y % 4u != 0u ||
-					value.source_region.offset_z != 0u || value.source_region.depth != 1u ||
-					value.source_region.offset_x >= layout.width || value.source_region.offset_y >= layout.height ||
-					value.source_region.width > layout.width - value.source_region.offset_x ||
-					value.source_region.height > layout.height - value.source_region.offset_y ||
-					(value.source_region.width % 4u != 0u &&
-						value.source_region.offset_x + value.source_region.width != layout.width) ||
-					(value.source_region.height % 4u != 0u &&
-						value.source_region.offset_y + value.source_region.height != layout.height) ||
-					value.source_region.base_array_layer >= texture.GetDepthOrArrayLayers() ||
-					value.source_region.array_layer_count > texture.GetDepthOrArrayLayers() - value.source_region.base_array_layer ||
-					value.source_region.width != value.destination_region.width ||
-					value.source_region.height != value.destination_region.height ||
-					value.source_region.array_layer_count != value.destination_region.array_layer_count) {
+				if (value.source_region.offset_x % 4u != 0u ||
+				    value.source_region.offset_y % 4u != 0u || value.source_region.offset_z != 0u ||
+				    value.source_region.depth != 1u ||
+				    value.source_region.offset_x >= layout.width ||
+				    value.source_region.offset_y >= layout.height ||
+				    value.source_region.width > layout.width - value.source_region.offset_x ||
+				    value.source_region.height > layout.height - value.source_region.offset_y ||
+				    (value.source_region.width % 4u != 0u &&
+				     value.source_region.offset_x + value.source_region.width != layout.width) ||
+				    (value.source_region.height % 4u != 0u &&
+				     value.source_region.offset_y + value.source_region.height != layout.height) ||
+				    value.source_region.base_array_layer >= texture.GetDepthOrArrayLayers() ||
+				    value.source_region.array_layer_count >
+				        texture.GetDepthOrArrayLayers() - value.source_region.base_array_layer ||
+				    value.source_region.width != value.destination_region.width ||
+				    value.source_region.height != value.destination_region.height ||
+				    value.source_region.array_layer_count !=
+				        value.destination_region.array_layer_count) {
 					throw std::invalid_argument("Invalid BC texture copy region");
 				}
-				CopyBCBuffer(
-					encoder, to, from.bc.blocks, external, value.destination_region, true
-				);
+				CopyBCBuffer(encoder, to, from.bc.blocks, external, value.destination_region, true);
 				DecodeBC(device, encoder, to, value.destination_region.mip_level);
 				return;
 			}
@@ -1057,9 +1124,7 @@ namespace fyuu_rhi::webgpu {
 				// WriteBuffer targets and the unmapping pass releases them once every
 				// batch has finished recording.
 				if (buffer.GetMapState() != wgpu::BufferMapState::Mapped) {
-					throw std::logic_error(
-					    "WebGPU upload buffer was not mapped before recording"
-					);
+					throw std::logic_error("WebGPU upload buffer was not mapped before recording");
 				}
 				auto destination = static_cast<std::byte*>(buffer.GetMappedRange());
 				if (!destination) {
@@ -1102,15 +1167,25 @@ namespace fyuu_rhi::webgpu {
 				auto intermediate = destination;
 				intermediate.texture = work.conversion_texture;
 				encoder.CopyTextureToTexture(&source, &intermediate, &extent);
-				wgpu::BindGroupEntry entry{.binding = 0u, .textureView = work.conversion_texture.CreateView()};
+				wgpu::BindGroupEntry entry{
+				    .binding = 0u,
+				    .textureView = work.conversion_texture.CreateView()
+				};
 				auto layout = work.conversion_pipeline.GetBindGroupLayout(0u);
-				wgpu::BindGroupDescriptor group_descriptor{.layout = layout, .entryCount = 1u, .entries = &entry};
+				wgpu::BindGroupDescriptor group_descriptor{
+				    .layout = layout,
+				    .entryCount = 1u,
+				    .entries = &entry
+				};
 				auto group = device.CreateBindGroup(&group_descriptor);
 				wgpu::RenderPassColorAttachment attachment;
 				attachment.view = work.current_texture.CreateView();
 				attachment.loadOp = wgpu::LoadOp::Clear;
 				attachment.storeOp = wgpu::StoreOp::Store;
-				wgpu::RenderPassDescriptor pass_descriptor{.colorAttachmentCount = 1u, .colorAttachments = &attachment};
+				wgpu::RenderPassDescriptor pass_descriptor{
+				    .colorAttachmentCount = 1u,
+				    .colorAttachments = &attachment
+				};
 				auto pass = encoder.BeginRenderPass(&pass_descriptor);
 				pass.SetPipeline(work.conversion_pipeline);
 				pass.SetBindGroup(0u, group);
@@ -1135,8 +1210,8 @@ namespace fyuu_rhi::webgpu {
 		/// recorded error is kept, so a failure Dawn reported for the token is not replaced
 		/// by the device-loss error published for the same token.
 		void PublishCompletion(
-			std::shared_ptr<CompletionState> const& state,
-			std::exception_ptr error = {}
+		    std::shared_ptr<CompletionState> const& state,
+		    std::exception_ptr error = {}
 		) {
 			{
 				std::unique_lock lock(state->mutex);
@@ -1156,23 +1231,23 @@ namespace fyuu_rhi::webgpu {
 	} // namespace
 
 	void CommandSchedulerContext::Watch(
-		wgpu::Future future,
-		std::shared_ptr<CompletionState> const& state
+	    wgpu::Future future,
+	    std::shared_ptr<CompletionState> const& state
 	) {
 #if !defined(__EMSCRIPTEN__)
 		if (!state || future.id == 0u || state->complete.load(std::memory_order_acquire)) {
 			return;
 		}
-		std::unique_lock lock(pump_mutex);
-		if (pump_device_lost) {
-			auto error = pump_device_lost_error;
+		std::unique_lock lock(m_pump_mutex);
+		if (m_pump_device_lost) {
+			auto error = m_pump_device_lost_error;
 			lock.unlock();
 			PublishCompletion(state, error);
 			return;
 		}
-		pump_futures.push_back(WatchedFuture{future, state});
+		m_pump_futures.push_back(WatchedFuture{future, state});
 		lock.unlock();
-		pump_condition.notify_all();
+		m_pump_condition.notify_all();
 #else
 		/** @note AllowSpontaneous owns the completion state until its Promise callback
 		 * runs. No worker may poll browser WebGPU handles on another thread.
@@ -1189,12 +1264,12 @@ namespace fyuu_rhi::webgpu {
 		// Dawn untracks it once it fires, from which point on every wait reports it as
 		// already complete.
 		auto lost_future = [&]() {
-			auto api_lock = errors->LockApi();
-			return device.GetLostFuture();
+			auto api_lock = m_errors->LockApi();
+			return m_device.GetLostFuture();
 		}();
 
-		context_ready.store(true, std::memory_order_release);
-		context_ready.notify_all();
+		m_context_ready.store(true, std::memory_order_release);
+		m_context_ready.notify_all();
 
 		bool device_lost = false;
 		std::exception_ptr device_lost_error;
@@ -1205,20 +1280,19 @@ namespace fyuu_rhi::webgpu {
 		while (!stop.stop_requested()) {
 			try {
 				{
-					std::unique_lock lock(pump_mutex);
+					std::unique_lock lock(m_pump_mutex);
 					/** @brief Sleep only while idle; Watch and shutdown notify this predicate.
 					 * Outstanding work must not depend on an OS-rounded polling timer.
 					 * Device loss is checked again when new work is watched, so an idle
 					 * scheduler needs no periodic device-loss wakeup.
 					 */
-					pump_condition.wait(lock, [this, stop]() {
-						return stop.stop_requested() || !pump_futures.empty();
-					}
-					);
+					m_pump_condition.wait(lock, [this, stop]() {
+						return stop.stop_requested() || !m_pump_futures.empty();
+					});
 					if (stop.stop_requested()) {
 						break;
 					}
-					pending = pump_futures;
+					pending = m_pump_futures;
 				}
 
 				waits.clear();
@@ -1228,18 +1302,18 @@ namespace fyuu_rhi::webgpu {
 				});
 				waits.emplace_back(wgpu::FutureWaitInfo{lost_future});
 				{
-					auto api_lock = errors->LockApi();
-					(void)instance.WaitAny(waits.size(), waits.data(), 0u);
+					auto api_lock = m_errors->LockApi();
+					(void)m_instance.WaitAny(waits.size(), waits.data(), 0u);
 				}
 
 				if (waits.back().completed && !device_lost) {
 					device_lost = true;
 					device_lost_error = std::make_exception_ptr(
-						std::runtime_error("WebGPU device was lost with work outstanding")
+					    std::runtime_error("WebGPU device was lost with work outstanding")
 					);
-					std::unique_lock lock(pump_mutex);
-					pump_device_lost = true;
-					pump_device_lost_error = device_lost_error;
+					std::unique_lock lock(m_pump_mutex);
+					m_pump_device_lost = true;
+					m_pump_device_lost_error = device_lost_error;
 				}
 				for (std::size_t index = 0u; index < pending.size(); ++index) {
 					// Once the device is gone, every outstanding token is reported as
@@ -1253,8 +1327,8 @@ namespace fyuu_rhi::webgpu {
 				}
 				// Callbacks may already have completed these states. The pump retires
 				// watches, not GPU resources, and remains a progress/device-loss fallback.
-				std::unique_lock lock(pump_mutex);
-				std::erase_if(pump_futures, [](WatchedFuture const& watched) {
+				std::unique_lock lock(m_pump_mutex);
+				std::erase_if(m_pump_futures, [](WatchedFuture const& watched) {
 					return watched.state->complete.load(std::memory_order_acquire);
 				});
 				lock.unlock();
@@ -1263,24 +1337,23 @@ namespace fyuu_rhi::webgpu {
 				 * restricted to outstanding work and stops on the next loop check.
 				 */
 				std::this_thread::yield();
-			}
-			catch (...) {
+			} catch (...) {
 				// Fail outstanding watches without overwriting terminal callback results
 				// or unwinding out of the pump thread.
 				auto failure = std::current_exception();
-				std::unique_lock lock(pump_mutex);
-				std::ranges::for_each(pump_futures, [failure](WatchedFuture const& watched) {
+				std::unique_lock lock(m_pump_mutex);
+				std::ranges::for_each(m_pump_futures, [failure](WatchedFuture const& watched) {
 					PublishCompletion(watched.state, failure);
 				});
-				pump_futures.clear();
+				m_pump_futures.clear();
 				break;
 			}
 		}
 
 		// Late callbacks can still arrive. Cancel outstanding states atomically;
 		// neither shutdown nor a late callback may overwrite a terminal result.
-		std::unique_lock lock(pump_mutex);
-		std::ranges::for_each(pump_futures, [](WatchedFuture& watched) {
+		std::unique_lock lock(m_pump_mutex);
+		std::ranges::for_each(m_pump_futures, [](WatchedFuture& watched) {
 			{
 				std::unique_lock state_lock(watched.state->mutex);
 				if (watched.state->complete.load(std::memory_order_acquire)) {
@@ -1291,27 +1364,23 @@ namespace fyuu_rhi::webgpu {
 			}
 			watched.state->condition.notify_all();
 		});
-		pump_futures.clear();
+		m_pump_futures.clear();
 	}
 #endif // !defined(__EMSCRIPTEN__)
 
-	CommandSchedulerContext::CommandSchedulerContext(CommandSchedulerContext&& other) noexcept
-		: instance(std::move(other.instance)),
-		adapter(std::move(other.adapter)),
-		device(std::move(other.device)),
-		errors(std::move(other.errors)),
-		surfaces(std::move(other.surfaces))
+	CommandSchedulerContext::CommandSchedulerContext(CommandSchedulerContext&& other) noexcept :
+	    m_instance(std::move(other.m_instance)), m_adapter(std::move(other.m_adapter)),
+	    m_device(std::move(other.m_device)), m_errors(std::move(other.m_errors)),
+	    m_surfaces(std::move(other.m_surfaces)), m_constant_page(std::move(other.m_constant_page))
 #if !defined(__EMSCRIPTEN__)
-		,
-		pump_thread(
-			[this](std::stop_token stop_token) {
-				Run(stop_token);
-			}
-		)
+	    ,
+	    m_pump_thread([this](std::stop_token stop_token) {
+		    Run(stop_token);
+	    })
 #endif // !defined(__EMSCRIPTEN__)
 	{
 #if !defined(__EMSCRIPTEN__)
-		context_ready.wait(false, std::memory_order_acquire);
+		m_context_ready.wait(false, std::memory_order_acquire);
 #endif // !defined(__EMSCRIPTEN__)
 	}
 
@@ -1319,609 +1388,733 @@ namespace fyuu_rhi::webgpu {
 #if !defined(__EMSCRIPTEN__)
 		/** @brief Publish stop under the idle-wait mutex to prevent a lost shutdown wakeup. */
 		{
-			std::unique_lock lock(pump_mutex);
-			pump_thread.request_stop();
+			std::unique_lock lock(m_pump_mutex);
+			m_pump_thread.request_stop();
 		}
-		pump_condition.notify_all();
+		m_pump_condition.notify_all();
 #endif // !defined(__EMSCRIPTEN__)
 	}
 
 } // namespace fyuu_rhi::webgpu
 
-namespace fyuu_rhi {
-
-	template <> struct CreateScheduler<webgpu::LogicalDevice> {
-		webgpu::LogicalDevice* logical_device;
-
-		execution::CommandScheduler operator()() const {
-			return execution::MakeCommandScheduler(
-			    webgpu::CommandSchedulerContext{
-			        logical_device->instance,
-			        logical_device->adapter,
-			        logical_device->impl,
-			        logical_device->errors
-			    }
-			);
-		}
-	};
-
-} // namespace fyuu_rhi
-
 namespace fyuu_rhi::execution {
 
-	template <> struct ExecuteCommands<webgpu::CommandSchedulerContext> {
+	/** @brief Records and submits batches using already validated native bindings. */
+	struct WebgpuCommandExecution {
+
 		webgpu::CommandSchedulerContext* context;
 
-		CompletionToken operator()(
+		void RecordOneBatch(
+		    std::size_t encoding_index,
 		    ExecutionPlan const& plan,
-		    std::span<PlatformHandle const> presentation_targets,
+		    std::span<std::reference_wrapper<webgpu::Resource const> const> resources,
 		    std::span<Resource const> bound_resources,
-		    std::span<View const> bound_views,
-		    std::span<Sampler const> bound_samplers,
-		    std::span<Pipeline const> bound_pipelines,
-		    std::span<PipelineResourceGroup const> bound_resource_groups,
+		    std::span<std::reference_wrapper<webgpu::View const> const> views,
+		    std::span<std::reference_wrapper<webgpu::Pipeline const> const> pipelines,
+		    std::span<std::reference_wrapper<webgpu::PipelineResourceGroup const> const>
+		        resource_groups,
+		    std::vector<webgpu::PresentationWork> const& presentations,
+		    std::span<std::size_t const> presentation_offsets,
+		    std::span<wgpu::CommandBuffer> command_buffers,
+		    std::span<std::exception_ptr> recording_errors,
+		    std::atomic_bool& cancelled,
 		    StopTokenView stop_token
 		) const {
-			std::vector<std::reference_wrapper<webgpu::Resource const>> resources;
-			std::vector<std::reference_wrapper<webgpu::View const>> views;
-			std::vector<std::reference_wrapper<webgpu::Pipeline const>> pipelines;
-			std::vector<std::reference_wrapper<webgpu::PipelineResourceGroup const>>
-			    resource_groups;
-			resources.reserve(bound_resources.size());
-			views.reserve(bound_views.size());
-			pipelines.reserve(bound_pipelines.size());
-			resource_groups.reserve(bound_resource_groups.size());
-
-			std::ranges::transform(
-			    bound_resources,
-			    std::back_inserter(resources),
-			    [](Resource const& resource) -> webgpu::Resource const& {
-				    if (!resource.m_impl) {
-					    throw std::invalid_argument("A WebGPU execution resource is empty");
-				    }
-				    auto native = std::get_if<webgpu::Resource>(&resource.m_impl->native);
-				    if (!native) {
-					    throw std::invalid_argument(
-					        "A WebGPU execution resource uses another backend"
-					    );
-				    }
-				    return *native;
-			    }
-			);
-			std::ranges::transform(
-			    bound_views,
-			    std::back_inserter(views),
-			    [](View const& view) -> webgpu::View const& {
-				    if (!view.m_impl) {
-					    throw std::invalid_argument("A WebGPU execution view is empty");
-				    }
-				    auto native = std::get_if<webgpu::View>(&view.m_impl->native);
-				    if (!native) {
-					    throw std::invalid_argument("A WebGPU execution view uses another backend");
-				    }
-				    return *native;
-			    }
-			);
-			/** @brief Validate standalone samplers without allocating an unused native list. */
-			std::ranges::for_each(
-			    bound_samplers,
-			    [](Sampler const& sampler) {
-				    if (!sampler.m_impl) {
-					    throw std::invalid_argument("A WebGPU execution sampler is empty");
-				    }
-				    auto native = std::get_if<webgpu::Sampler>(&sampler.m_impl->native);
-				    if (!native) {
-					    throw std::invalid_argument(
-					        "A WebGPU execution sampler uses another backend"
-					    );
-				    }
-			    }
-			);
-			std::ranges::transform(
-			    bound_pipelines,
-			    std::back_inserter(pipelines),
-			    [](Pipeline const& pipeline) -> webgpu::Pipeline const& {
-				    if (!pipeline.m_impl) {
-					    throw std::invalid_argument("A WebGPU execution pipeline is empty");
-				    }
-				    auto native = std::get_if<webgpu::Pipeline>(&pipeline.m_impl->native);
-				    if (!native) {
-					    throw std::invalid_argument(
-					        "A WebGPU execution pipeline uses another backend"
-					    );
-				    }
-				    return *native;
-			    }
-			);
-			std::ranges::transform(
-			    bound_resource_groups,
-			    std::back_inserter(resource_groups),
-			    [](PipelineResourceGroup const& group) -> webgpu::PipelineResourceGroup const& {
-				    if (!group.m_impl) {
-					    throw std::invalid_argument("A WebGPU execution resource group is empty");
-				    }
-				    auto native = std::get_if<webgpu::PipelineResourceGroup>(&group.m_impl->native);
-				    if (!native) {
-					    throw std::invalid_argument(
-					        "A WebGPU execution resource group uses another backend"
-					    );
-				    }
-				    return *native;
-			    }
-			);
-			// Phase 1a: validate all caller-owned data before observing stop.
-			if (resources.size() != plan.bindings.resource_count ||
-			    views.size() != plan.bindings.view_count ||
-			    bound_samplers.size() != plan.bindings.sampler_count ||
-			    pipelines.size() != plan.bindings.pipeline_count ||
-			    resource_groups.size() != plan.bindings.resource_group_count) {
-				throw std::invalid_argument("WebGPU execution binding count mismatch");
-			}
-			std::vector<PlatformHandle> active_presentation_targets;
-			for (std::size_t index = 0u; index < plan.batches.size(); ++index) {
-				auto const& batch = plan.batches[index];
-				if (batch.id != index) {
-					throw std::invalid_argument(
-					    "WebGPU execution batch IDs must match storage indices"
-					);
-				}
-				for (auto dependency : batch.dependencies) {
-					if (dependency >= index) {
-						throw std::invalid_argument(
-						    "WebGPU execution batches are not topologically ordered"
+			try {
+				auto encoder = [&]() {
+					auto creation_lock = context->m_errors->LockApi();
+					return context->m_device.CreateCommandEncoder();
+				}();
+				auto const first = encoding_index;
+				auto const last = encoding_index + 1u;
+				for (auto batch_index : std::views::iota(first, last)) {
+					if (cancelled.load(std::memory_order_acquire) || stop_token.stop_requested()) {
+						cancelled.store(true, std::memory_order_release);
+						return;
+					}
+					auto const& batch = plan.batches[batch_index];
+					webgpu::Replayer replayer{
+					    .resources = resources,
+					    .bound_resources = bound_resources,
+					    .views = views,
+					    .pipelines = pipelines,
+					    .groups = resource_groups,
+					    .presentations = presentations,
+					    .presentation_cursor = presentation_offsets[batch_index],
+					    .instance = context->m_instance,
+					    .device = context->m_device,
+					    .encoder = encoder,
+					    .context = context
+					};
+					for (auto const& node : batch.nodes) {
+						for (auto const& command : node.commands) {
+							/// @brief Unsupported Dawn devices serialize native calls per command,
+							/// not whole graphs; supported devices retain parallel encoding.
+							auto command_lock = context->m_errors->LockApi();
+							std::visit(replayer, command);
+						}
+					}
+					{
+						auto finishing_lock = context->m_errors->LockApi();
+						replayer.EndPass();
+						command_buffers[encoding_index * 2u] = replayer.FinishConstantUploads();
+					}
+					if (replayer.presentation_cursor != presentation_offsets[batch_index + 1u]) {
+						throw std::logic_error(
+						    "WebGPU batch did not consume its prepared presentations"
 						);
 					}
 				}
+				{
+					auto finishing_lock = context->m_errors->LockApi();
+					command_buffers[encoding_index * 2u + 1u] = encoder.Finish();
+				}
+			} catch (...) {
+				recording_errors[encoding_index] = std::current_exception();
+			}
+		}
+		void RecordBatches(
+		    ExecutionPlan const& plan,
+		    std::span<std::reference_wrapper<webgpu::Resource const> const> resources,
+		    std::span<Resource const> bound_resources,
+		    std::span<std::reference_wrapper<webgpu::View const> const> views,
+		    std::span<std::reference_wrapper<webgpu::Pipeline const> const> pipelines,
+		    std::span<std::reference_wrapper<webgpu::PipelineResourceGroup const> const>
+		        resource_groups,
+		    std::vector<webgpu::PresentationWork> const& presentations,
+		    std::span<std::size_t const> presentation_offsets,
+		    std::span<wgpu::CommandBuffer> command_buffers,
+		    std::span<std::exception_ptr> recording_errors,
+		    std::atomic_bool& cancelled,
+		    StopTokenView stop_token
+		) const;
+
+	};
+
+	/** @brief Validates objects and executes their complete webgpu command graph. */
+	CompletionToken ExecuteCommands(
+	    webgpu::CommandSchedulerContext* context, CommandExecutionBindings const& bindings
+	) {
+		auto const& plan = bindings.plan;
+		auto const presentation_targets = bindings.presentation_targets;
+		auto const bound_resources = bindings.resources;
+		auto const bound_views = bindings.views;
+		auto const bound_samplers = bindings.samplers;
+		auto const bound_pipelines = bindings.pipelines;
+		auto const bound_resource_groups = bindings.resource_groups;
+		auto const stop_token = bindings.stop_token;
+		WebgpuCommandExecution execution{context};
+		std::vector<std::reference_wrapper<webgpu::Resource const>> resources;
+		std::vector<std::reference_wrapper<webgpu::View const>> views;
+		std::vector<std::reference_wrapper<webgpu::Pipeline const>> pipelines;
+		std::vector<std::reference_wrapper<webgpu::PipelineResourceGroup const>>
+		    resource_groups;
+		resources.reserve(bound_resources.size());
+		views.reserve(bound_views.size());
+		pipelines.reserve(bound_pipelines.size());
+		resource_groups.reserve(bound_resource_groups.size());
+
+		std::ranges::transform(
+		    bound_resources,
+		    std::back_inserter(resources),
+		    [](Resource const& resource) -> webgpu::Resource const& {
+			    if (!resource.m_impl) {
+				    throw std::invalid_argument("A WebGPU execution resource is empty");
+			    }
+			    auto native = std::get_if<webgpu::Resource>(&resource.m_impl->native);
+			    if (!native) {
+				    throw std::invalid_argument(
+				        "A WebGPU execution resource uses another backend"
+				    );
+			    }
+			    return *native;
+		    }
+		);
+		std::ranges::transform(
+		    bound_views,
+		    std::back_inserter(views),
+		    [](View const& view) -> webgpu::View const& {
+			    if (!view.m_impl) {
+				    throw std::invalid_argument("A WebGPU execution view is empty");
+			    }
+			    auto native = std::get_if<webgpu::View>(&view.m_impl->native);
+			    if (!native) {
+				    throw std::invalid_argument("A WebGPU execution view uses another backend");
+			    }
+			    return *native;
+		    }
+		);
+		/** @brief Validate standalone samplers without allocating an unused native list. */
+		std::ranges::for_each(bound_samplers, [](Sampler const& sampler) {
+			if (!sampler.m_impl) {
+				throw std::invalid_argument("A WebGPU execution sampler is empty");
+			}
+			auto native = std::get_if<webgpu::Sampler>(&sampler.m_impl->native);
+			if (!native) {
+				throw std::invalid_argument("A WebGPU execution sampler uses another backend");
+			}
+		});
+		std::ranges::transform(
+		    bound_pipelines,
+		    std::back_inserter(pipelines),
+		    [](Pipeline const& pipeline) -> webgpu::Pipeline const& {
+			    if (!pipeline.m_impl) {
+				    throw std::invalid_argument("A WebGPU execution pipeline is empty");
+			    }
+			    auto native = std::get_if<webgpu::Pipeline>(&pipeline.m_impl->native);
+			    if (!native) {
+				    throw std::invalid_argument(
+				        "A WebGPU execution pipeline uses another backend"
+				    );
+			    }
+			    return *native;
+		    }
+		);
+		std::ranges::transform(
+		    bound_resource_groups,
+		    std::back_inserter(resource_groups),
+		    [](PipelineResourceGroup const& group) -> webgpu::PipelineResourceGroup const& {
+			    if (!group.m_impl) {
+				    throw std::invalid_argument("A WebGPU execution resource group is empty");
+			    }
+			    auto native = std::get_if<webgpu::PipelineResourceGroup>(&group.m_impl->native);
+			    if (!native) {
+				    throw std::invalid_argument(
+				        "A WebGPU execution resource group uses another backend"
+				    );
+			    }
+			    return *native;
+		    }
+		);
+		/// Phase 1a: validate all caller-owned data before observing stop.
+		if (resources.size() != plan.bindings.resource_count ||
+		    views.size() != plan.bindings.view_count ||
+		    bound_samplers.size() != plan.bindings.sampler_count ||
+		    pipelines.size() != plan.bindings.pipeline_count ||
+		    resource_groups.size() != plan.bindings.resource_group_count) {
+			throw std::invalid_argument("WebGPU execution binding count mismatch");
+		}
+		std::vector<PlatformHandle> active_presentation_targets;
+		for (std::size_t index = 0u; index < plan.batches.size(); ++index) {
+			auto const& batch = plan.batches[index];
+			if (batch.id != index) {
+				throw std::invalid_argument(
+				    "WebGPU execution batch IDs must match storage indices"
+				);
+			}
+			for (auto dependency : batch.dependencies) {
+				if (dependency >= index) {
+					throw std::invalid_argument(
+					    "WebGPU execution batches are not topologically ordered"
+					);
+				}
+			}
+			for (auto const& node : batch.nodes) {
+				for (auto const& command : node.commands) {
+					auto present = std::get_if<Present>(&command);
+					if (!present) {
+						continue;
+					}
+					if (present->target >= presentation_targets.size()) {
+						throw std::invalid_argument("WebGPU presentation binding is invalid");
+					}
+					auto target = presentation_targets[present->target];
+					if (std::ranges::find(active_presentation_targets, target) !=
+					    active_presentation_targets.end()) {
+						throw std::invalid_argument(
+						    "WebGPU execution cannot present one target more than once"
+						);
+					}
+					active_presentation_targets.emplace_back(target);
+				}
+			}
+		}
+
+		auto token_state = std::make_shared<webgpu::CompletionState>();
+		if (stop_token.stop_requested()) {
+			token_state->stopped.store(true, std::memory_order_release);
+			token_state->complete.store(true, std::memory_order_release);
+			return MakeCompletionToken(
+			    webgpu::CompletionToken{context->m_instance, std::move(token_state), {}}
+			);
+		}
+
+		wgpu::Future completion_future{};
+		try {
+			auto api_lock = context->m_errors->LockApi();
+			/// Phase 1: acquire every presentation surface's current texture. This is
+			/// a blocking CPU call; doing it up front keeps failures deterministic.
+			std::vector<webgpu::PresentationWork> presentations;
+			std::vector<std::size_t> presentation_offsets(plan.batches.size() + 1u);
+			for (
+			    std::size_t batch_index = 0u; batch_index < plan.batches.size(); ++batch_index
+			) {
+				presentation_offsets[batch_index] = presentations.size();
+				auto const& batch = plan.batches[batch_index];
 				for (auto const& node : batch.nodes) {
 					for (auto const& command : node.commands) {
 						auto present = std::get_if<Present>(&command);
 						if (!present) {
 							continue;
 						}
-						if (present->target >= presentation_targets.size()) {
-							throw std::invalid_argument("WebGPU presentation binding is invalid");
-						}
-						auto target = presentation_targets[present->target];
-						if (std::ranges::find(active_presentation_targets, target) !=
-						    active_presentation_targets.end()) {
+						auto const& source =
+						    std::get<wgpu::Texture>(resources[present->source].get().impl);
+#if defined(_WIN32) && !defined(__EMSCRIPTEN__)
+						/** @brief Reject invalid caller windows before Dawn can emit a device validation error or cache a surface. */
+						auto window = presentation_targets[present->target];
+						if (!window || !IsWindow(window)) {
 							throw std::invalid_argument(
-							    "WebGPU execution cannot present one target more than once"
+							    "WebGPU presentation target must be a live HWND"
 							);
 						}
-						active_presentation_targets.emplace_back(target);
+#endif // defined(_WIN32) && !defined(__EMSCRIPTEN__)
+						wgpu::SurfaceTexture current;
+						wgpu::Surface surface;
+						wgpu::Texture conversion_texture;
+						wgpu::RenderPipeline conversion_pipeline;
+						{
+							std::lock_guard lock(context->m_surfaces_mutex);
+							webgpu::CommandSchedulerContext::SurfaceState* surface_state =
+							    nullptr;
+							for (auto& candidate : context->m_surfaces) {
+								if (candidate.handle == presentation_targets[present->target]) {
+									surface_state = &candidate;
+									break;
+								}
+							}
+							if (!surface_state) {
+								auto created_surface = CreateSurface(
+								    context->m_instance,
+								    presentation_targets[present->target]
+								);
+								if (!created_surface) {
+									throw std::runtime_error(
+									    "WebGPU presentation surface creation failed"
+									);
+								}
+								context->m_surfaces.push_back(
+								    {.handle = presentation_targets[present->target],
+									 .surface = std::move(created_surface),
+									 .conversion_pipeline = {}}
+								);
+								surface_state = &context->m_surfaces.back();
+							}
+							auto width = source.GetWidth();
+							auto height = source.GetHeight();
+							auto format = source.GetFormat();
+							if (surface_state->width != width ||
+							    surface_state->height != height ||
+							    surface_state->source_format != format ||
+							    surface_state->vertical_sync != present->vertical_sync) {
+								wgpu::SurfaceCapabilities capabilities;
+								if (surface_state->surface.GetCapabilities(
+								        context->m_adapter,
+								        &capabilities
+								    ) != wgpu::Status::Success) {
+									throw std::runtime_error(
+									    "WebGPU surface capability query failed"
+									);
+								}
+								auto formats =
+								    std::span(capabilities.formats, capabilities.formatCount);
+								auto target_format = PresentationCopyFormat(format);
+								if (std::ranges::find(formats, target_format) ==
+								    formats.end()) {
+									if (target_format == wgpu::TextureFormat::RGBA8Unorm) {
+										target_format = wgpu::TextureFormat::BGRA8Unorm;
+									} else if (
+									    target_format == wgpu::TextureFormat::BGRA8Unorm
+									) {
+										target_format = wgpu::TextureFormat::RGBA8Unorm;
+									}
+									if (std::ranges::find(formats, target_format) ==
+									    formats.end()) {
+										throw std::invalid_argument(
+										    "WebGPU surface has no supported presentation "
+										    "format for the source texture"
+										);
+									}
+								}
+								bool convert =
+								    target_format != PresentationCopyFormat(format) ||
+								    !(capabilities.usages & wgpu::TextureUsage::CopyDst);
+								if (convert &&
+								    !(capabilities.usages &
+								      wgpu::TextureUsage::RenderAttachment)) {
+									throw std::invalid_argument(
+									    "WebGPU surface does not support presentation format "
+									    "conversion"
+									);
+								}
+								if (convert &&
+								    (!surface_state->conversion_pipeline ||
+								     surface_state->format != target_format)) {
+									surface_state->conversion_pipeline =
+									    CreatePresentationConversionPipeline(
+									        context->m_device,
+									        target_format
+									    );
+								} else if (!convert) {
+									surface_state->conversion_pipeline = nullptr;
+								}
+								wgpu::SurfaceConfiguration config;
+								config.device = context->m_device;
+								config.format = target_format;
+								config.width = width;
+								config.height = height;
+								config.usage = convert ? wgpu::TextureUsage::RenderAttachment :
+								                         wgpu::TextureUsage::CopyDst;
+								config.presentMode = wgpu::PresentMode::Fifo;
+#if !defined(__EMSCRIPTEN__)
+								if (!present->vertical_sync) {
+									auto modes = std::span(
+									    capabilities.presentModes,
+									    capabilities.presentModeCount
+									);
+									if (std::ranges::find(
+									        modes,
+									        wgpu::PresentMode::Immediate
+									    ) != modes.end()) {
+										config.presentMode = wgpu::PresentMode::Immediate;
+									} else if (
+									    std::ranges::find(modes, wgpu::PresentMode::Mailbox) !=
+									    modes.end()
+									) {
+										config.presentMode = wgpu::PresentMode::Mailbox;
+									}
+								}
+#endif // !defined(__EMSCRIPTEN__)
+								surface_state->surface.Configure(&config);
+								if (context->m_errors->Failed()) {
+									throw std::runtime_error(
+									    std::format(
+									        "WebGPU surface configuration failed: {}",
+									        context->m_errors->Message()
+									    )
+									);
+								}
+								surface_state->width = width;
+								surface_state->height = height;
+								surface_state->format = target_format;
+								surface_state->source_format = format;
+								surface_state->vertical_sync = present->vertical_sync;
+							}
+							surface = surface_state->surface;
+							/// Blocking here is inherent to acquiring a surface image:
+							/// the texture is only handed out once the presentation
+							/// engine frees one, and there is no asynchronous form of
+							/// this call.
+							surface.GetCurrentTexture(&current);
+							if (surface_state->conversion_pipeline) {
+								wgpu::TextureDescriptor descriptor{
+								    .usage = wgpu::TextureUsage::CopyDst |
+								        wgpu::TextureUsage::TextureBinding,
+								    .dimension = wgpu::TextureDimension::e2D,
+								    .size = {width, height, 1u},
+								    .format = PresentationCopyFormat(format)
+								};
+								conversion_texture = context->m_device.CreateTexture(&descriptor);
+								conversion_pipeline = surface_state->conversion_pipeline;
+							}
+						}
+						if (!current.texture) {
+							throw std::runtime_error(
+							    "WebGPU surface current texture is invalid"
+							);
+						}
+						presentations.emplace_back(
+						    webgpu::PresentationWork{
+						        present->source,
+						        surface,
+						        current.texture,
+						        std::move(conversion_texture),
+						        std::move(conversion_pipeline)
+						    }
+						);
 					}
 				}
 			}
+			presentation_offsets.back() = presentations.size();
 
-			auto token_state = std::make_shared<webgpu::CompletionState>();
-			if (stop_token.stop_requested()) {
-				token_state->stopped.store(true, std::memory_order_release);
-				token_state->complete.store(true, std::memory_order_release);
-				return MakeCompletionToken(
-				    webgpu::CompletionToken{context->instance, std::move(token_state), {}}
-				);
-			}
-
-			wgpu::Future completion_future{};
+			/// Phase 1b: map every upload buffer the plan writes through a host
+			/// mapping. Mapping waits for the buffer's earlier GPU use, so issuing it
+			/// from inside a batch would both block the parallel recording pass and let
+			/// two batches sharing one upload buffer map, write, and unmap it
+			/// concurrently. Mapping once here leaves the recording pass with nothing
+			/// but plain memory writes.
+			std::vector<wgpu::Buffer> upload_mappings;
+			auto release_upload_mappings = [&upload_mappings]() {
+				std::ranges::for_each(upload_mappings, [](wgpu::Buffer const& buffer) {
+					buffer.Unmap();
+				});
+				upload_mappings.clear();
+			};
 			try {
-				auto api_lock = context->errors->LockApi();
-				// Phase 1: acquire every presentation surface's current texture. This is
-				// a blocking CPU call; doing it up front keeps failures deterministic.
-				std::vector<webgpu::PresentationWork> presentations;
-				std::vector<std::size_t> presentation_offsets(plan.batches.size() + 1u);
-				for (
-				    std::size_t batch_index = 0u; batch_index < plan.batches.size(); ++batch_index
-				) {
-					presentation_offsets[batch_index] = presentations.size();
-					auto const& batch = plan.batches[batch_index];
+				for (auto const& batch : plan.batches) {
 					for (auto const& node : batch.nodes) {
 						for (auto const& command : node.commands) {
-							auto present = std::get_if<Present>(&command);
-							if (!present) {
+							auto const* write = std::get_if<WriteBuffer>(&command);
+							if (!write) {
 								continue;
 							}
-							auto const& source =
-							    std::get<wgpu::Texture>(resources[present->source].get().impl);
-#if defined(_WIN32) && !defined(__EMSCRIPTEN__)
-							/** @brief Reject invalid caller windows before Dawn can emit a device validation error or cache a surface. */
-							auto window = presentation_targets[present->target];
-							if (!window || !IsWindow(window)) {
-								throw std::invalid_argument("WebGPU presentation target must be a live HWND");
-							}
-#endif // defined(_WIN32) && !defined(__EMSCRIPTEN__)
-							wgpu::SurfaceTexture current;
-							wgpu::Surface surface;
-							wgpu::Texture conversion_texture;
-							wgpu::RenderPipeline conversion_pipeline;
-							{
-								std::lock_guard lock(context->surfaces_mutex);
-								webgpu::CommandSchedulerContext::SurfaceState* surface_state =
-								    nullptr;
-								for (auto& candidate : context->surfaces) {
-									if (candidate.handle == presentation_targets[present->target]) {
-										surface_state = &candidate;
-										break;
-									}
-								}
-								if (!surface_state) {
-									auto surface = CreateSurface(context->instance, presentation_targets[present->target]);
-									if (!surface) {
-										throw std::runtime_error("WebGPU presentation surface creation failed");
-									}
-									context->surfaces.push_back({.handle = presentation_targets[present->target],
-										.surface = std::move(surface), .conversion_pipeline = {}});
-									surface_state = &context->surfaces.back();
-								}
-								auto width = source.GetWidth();
-								auto height = source.GetHeight();
-								auto format = source.GetFormat();
-								if (surface_state->width != width ||
-								    surface_state->height != height ||
-								    surface_state->source_format != format ||
-								    surface_state->vertical_sync != present->vertical_sync) {
-									wgpu::SurfaceCapabilities capabilities;
-									if (!surface_state->surface.GetCapabilities(context->adapter, &capabilities)) {
-										throw std::runtime_error("WebGPU surface capability query failed");
-									}
-									auto formats = std::span(capabilities.formats, capabilities.formatCount);
-									auto target_format = PresentationCopyFormat(format);
-									if (std::ranges::find(formats, target_format) == formats.end()) {
-										if (target_format == wgpu::TextureFormat::RGBA8Unorm) {
-											target_format = wgpu::TextureFormat::BGRA8Unorm;
-										} else if (target_format == wgpu::TextureFormat::BGRA8Unorm) {
-											target_format = wgpu::TextureFormat::RGBA8Unorm;
-										}
-										if (std::ranges::find(formats, target_format) == formats.end()) {
-											throw std::invalid_argument("WebGPU surface has no supported presentation format for the source texture");
-										}
-									}
-									bool convert = target_format != PresentationCopyFormat(format) ||
-										!(capabilities.usages & wgpu::TextureUsage::CopyDst);
-									if (convert && !(capabilities.usages & wgpu::TextureUsage::RenderAttachment)) {
-										throw std::invalid_argument("WebGPU surface does not support presentation format conversion");
-									}
-									if (convert && (!surface_state->conversion_pipeline || surface_state->format != target_format)) {
-										surface_state->conversion_pipeline = CreatePresentationConversionPipeline(context->device, target_format);
-									} else if (!convert) {
-										surface_state->conversion_pipeline = nullptr;
-									}
-									wgpu::SurfaceConfiguration config;
-									config.device = context->device;
-									config.format = target_format;
-									config.width = width;
-									config.height = height;
-									config.usage = convert ? wgpu::TextureUsage::RenderAttachment : wgpu::TextureUsage::CopyDst;
-									config.presentMode = wgpu::PresentMode::Fifo;
-#if !defined(__EMSCRIPTEN__)
-									if (!present->vertical_sync) {
-										auto modes = std::span(capabilities.presentModes, capabilities.presentModeCount);
-										if (std::ranges::find(modes, wgpu::PresentMode::Immediate) != modes.end()) {
-											config.presentMode = wgpu::PresentMode::Immediate;
-										} else if (std::ranges::find(modes, wgpu::PresentMode::Mailbox) != modes.end()) {
-											config.presentMode = wgpu::PresentMode::Mailbox;
-										}
-									}
-#endif // !defined(__EMSCRIPTEN__)
-									surface_state->surface.Configure(&config);
-									if (context->errors->Failed()) {
-										throw std::runtime_error(std::format("WebGPU surface configuration failed: {}", context->errors->Message()));
-									}
-									surface_state->width = width;
-									surface_state->height = height;
-									surface_state->format = target_format;
-									surface_state->source_format = format;
-									surface_state->vertical_sync = present->vertical_sync;
-								}
-								surface = surface_state->surface;
-								// Blocking here is inherent to acquiring a surface image:
-								// the texture is only handed out once the presentation
-								// engine frees one, and there is no asynchronous form of
-								// this call.
-								surface.GetCurrentTexture(&current);
-								if (surface_state->conversion_pipeline) {
-									wgpu::TextureDescriptor descriptor{
-										.usage = wgpu::TextureUsage::CopyDst | wgpu::TextureUsage::TextureBinding,
-										.dimension = wgpu::TextureDimension::e2D,
-										.size = {width, height, 1u},
-										.format = PresentationCopyFormat(format)};
-									conversion_texture = context->device.CreateTexture(&descriptor);
-									conversion_pipeline = surface_state->conversion_pipeline;
-								}
-							}
-							if (!current.texture) {
-								throw std::runtime_error(
-								    "WebGPU surface current texture is invalid"
-								);
-							}
-							presentations.emplace_back(
-							    webgpu::PresentationWork{present->source, surface, current.texture,
-									std::move(conversion_texture), std::move(conversion_pipeline)}
+							auto const* buffer = std::get_if<wgpu::Buffer>(
+							    &resources[write->resource].get().impl
 							);
-						}
-					}
-				}
-				presentation_offsets.back() = presentations.size();
-
-				// Phase 1b: map every upload buffer the plan writes through a host
-				// mapping. Mapping waits for the buffer's earlier GPU use, so issuing it
-				// from inside a batch would both block the parallel recording pass and let
-				// two batches sharing one upload buffer map, write, and unmap it
-				// concurrently. Mapping once here leaves the recording pass with nothing
-				// but plain memory writes.
-				std::vector<wgpu::Buffer> upload_mappings;
-				auto release_upload_mappings = [&upload_mappings]() {
-					std::ranges::for_each(upload_mappings, [](wgpu::Buffer const& buffer) {
-						buffer.Unmap();
-					});
-					upload_mappings.clear();
-				};
-				try {
-					for (auto const& batch : plan.batches) {
-						for (auto const& node : batch.nodes) {
-							for (auto const& command : node.commands) {
-								auto const* write = std::get_if<WriteBuffer>(&command);
-								if (!write) {
-									continue;
-								}
-								auto const* buffer = std::get_if<wgpu::Buffer>(
-								    &resources[write->resource].get().impl
+							if (!buffer) {
+								throw std::invalid_argument(
+								    "WebGPU command requires a buffer resource"
 								);
-								if (!buffer) {
-									throw std::invalid_argument(
-									    "WebGPU command requires a buffer resource"
-									);
-								}
-								if (!(buffer->GetUsage() & wgpu::BufferUsage::MapWrite)) {
-									continue;
-								}
-								if (buffer->GetMapState() == wgpu::BufferMapState::Mapped) {
-									// Already mapped by the caller: leave it mapped, and
-									// leave unmapping it to the caller as well.
-									continue;
-								}
-								auto const mapped = std::ranges::any_of(
-								    upload_mappings,
-								    [buffer](wgpu::Buffer const& candidate) {
-									    return candidate.Get() == buffer->Get();
+							}
+							if (!(buffer->GetUsage() & wgpu::BufferUsage::MapWrite)) {
+								continue;
+							}
+							if (buffer->GetMapState() == wgpu::BufferMapState::Mapped) {
+								/// Already mapped by the caller: leave it mapped, and
+								/// leave unmapping it to the caller as well.
+								continue;
+							}
+							auto const mapped = std::ranges::any_of(
+							    upload_mappings,
+							    [buffer](wgpu::Buffer const& candidate) {
+								    return candidate.Get() == buffer->Get();
+							    }
+							);
+							if (mapped) {
+								continue;
+							}
+							auto status = wgpu::MapAsyncStatus::Error;
+							std::string error;
+							auto future = buffer->MapAsync(
+							    wgpu::MapMode::Write,
+							    0u,
+							    wgpu::kWholeMapSize,
+							    wgpu::CallbackMode::WaitAnyOnly,
+							    [&](wgpu::MapAsyncStatus result, wgpu::StringView message) {
+								    status = result;
+								    if (message.data && message.length != 0u) {
+									    error.assign(message.data, message.length);
 								    }
-								);
-								if (mapped) {
-									continue;
-								}
-								auto status = wgpu::MapAsyncStatus::Error;
-								std::string error;
-								auto future = buffer->MapAsync(
-								    wgpu::MapMode::Write,
-								    0u,
-								    wgpu::kWholeMapSize,
-								    wgpu::CallbackMode::WaitAnyOnly,
-								    [&](wgpu::MapAsyncStatus result, wgpu::StringView message) {
-									    status = result;
-									    if (message.data && message.length != 0u) {
-										    error.assign(message.data, message.length);
-									    }
-								    }
-								);
-								// A mapping is a wait-list event, not a queue-serial one, so
-								// waiting for it here does not take the device-wide lock that
-								// a long queue-serial wait would. It is also serial: this is
-								// the preparation phase, before any batch records.
-								/// @brief Progress polling releases the fallback mutex between calls;
-								/// a blocking WaitAny must not prevent another thread's submit.
-								if (api_lock.owns_lock()) {
-									api_lock.unlock();
-								}
-								wgpu::WaitStatus wait_status;
+							    }
+							);
+							/// A mapping is a wait-list event, not a queue-serial one, so
+							/// waiting for it here does not take the device-wide lock that
+							/// a long queue-serial wait would. It is also serial: this is
+							/// the preparation phase, before any batch records.
+							/// @brief Progress polling releases the fallback mutex between calls;
+							/// a blocking WaitAny must not prevent another thread's submit.
+							if (api_lock.owns_lock()) {
+								api_lock.unlock();
+							}
+							wgpu::WaitStatus wait_status;
 #if defined(__EMSCRIPTEN__)
-								/// @brief Browser futures progress while Asyncify suspends this call.
-								wait_status = context->instance.WaitAny(future, UINT64_MAX);
+							/// @brief Browser futures progress while Asyncify suspends this call.
+							wait_status = context->m_instance.WaitAny(future, UINT64_MAX);
 #else
-								if (context->errors->implicit_synchronization) {
-									wait_status = context->instance.WaitAny(
-										future,
-										(std::numeric_limits<std::uint64_t>::max)()
-									);
-								} else {
-									do {
-										{
-											auto progress_lock = context->errors->LockApi();
-											wait_status = context->instance.WaitAny(future, 0u);
-										}
-										if (wait_status == wgpu::WaitStatus::TimedOut) {
-											std::this_thread::yield();
-										}
-									} while (wait_status == wgpu::WaitStatus::TimedOut);
-								}
+							if (context->m_errors->implicit_synchronization) {
+								wait_status = context->m_instance.WaitAny(
+								    future,
+								    (std::numeric_limits<std::uint64_t>::max)()
+								);
+							} else {
+								do {
+									{
+										auto progress_lock = context->m_errors->LockApi();
+										wait_status = context->m_instance.WaitAny(future, 0u);
+									}
+									if (wait_status == wgpu::WaitStatus::TimedOut) {
+										std::this_thread::yield();
+									}
+								} while (wait_status == wgpu::WaitStatus::TimedOut);
+							}
 #endif // defined(__EMSCRIPTEN__)
-								api_lock = context->errors->LockApi();
-								if (wait_status != wgpu::WaitStatus::Success) {
-									throw std::runtime_error(
-									    "Failed to wait for a WebGPU upload buffer mapping"
-									);
-								}
-								if (status != wgpu::MapAsyncStatus::Success) {
-									throw std::runtime_error(
-									    error.empty()
-									        ? "Failed to map a WebGPU upload buffer"
-									        : error
-									);
-								}
-								upload_mappings.emplace_back(*buffer);
-							}
-						}
-					}
-				}
-				catch (...) {
-					release_upload_mappings();
-					throw;
-				}
-
-
-				auto const encoding_count = plan.batches.size();
-				std::vector<wgpu::CommandBuffer> command_buffers(encoding_count);
-				std::vector<std::exception_ptr> recording_errors(encoding_count);
-				std::atomic_bool cancelled = false;
-				auto record = [&](std::size_t encoding_index) {
-					try {
-						auto encoder = [&]() {
-							auto creation_lock = context->errors->LockApi();
-							return context->device.CreateCommandEncoder();
-						}();
-						auto const first = encoding_index;
-						auto const last = encoding_index + 1u;
-						for (auto batch_index : std::views::iota(first, last)) {
-							if (cancelled.load(std::memory_order_acquire) || stop_token.stop_requested()) {
-								cancelled.store(true, std::memory_order_release);
-								return;
-							}
-							auto const& batch = plan.batches[batch_index];
-							webgpu::Replayer replayer{
-								.resources = resources,
-								.bound_resources = bound_resources,
-								.views = views,
-								.pipelines = pipelines,
-								.groups = resource_groups,
-								.presentations = presentations,
-								.presentation_cursor = presentation_offsets[batch_index],
-								.instance = context->instance,
-								.device = context->device,
-								.encoder = encoder
-							};
-							for (auto const& node : batch.nodes) {
-								for (auto const& command : node.commands) {
-									/// @brief Unsupported Dawn devices serialize native calls per command,
-									/// not whole graphs; supported devices retain parallel encoding.
-									auto command_lock = context->errors->LockApi();
-									std::visit(replayer, command);
-								}
-							}
-							{
-								auto finishing_lock = context->errors->LockApi();
-								replayer.EndPass();
-								replayer.FinishConstantUploads();
-							}
-							if (replayer.presentation_cursor != presentation_offsets[batch_index + 1u]) {
-								throw std::logic_error(
-									"WebGPU batch did not consume its prepared presentations"
+							api_lock = context->m_errors->LockApi();
+							if (wait_status != wgpu::WaitStatus::Success) {
+								throw std::runtime_error(
+								    "Failed to wait for a WebGPU upload buffer mapping"
 								);
 							}
-						}
-						{
-							auto finishing_lock = context->errors->LockApi();
-							command_buffers[encoding_index] = encoder.Finish();
-						}
-					} catch (...) {
-						recording_errors[encoding_index] = std::current_exception();
-					}
-				};
-				if (api_lock.owns_lock()) {
-					api_lock.unlock();
-				}
-				if (encoding_count == 1u) {
-					// A single encoder needs no parallel task dispatch.
-					record(0u);
-				} else {
-					ParallelFor(std::size_t{0u}, encoding_count, record);
-				}
-
-				api_lock = context->errors->LockApi();
-				// Every batch has finished recording, so the upload buffers can be
-				// flushed and released. They must be unmapped before the queue is asked to
-				// execute the recorded work, which is why this is not left to scope exit.
-					release_upload_mappings();
-				for (auto const& error : recording_errors) {
-					if (error) {
-						std::rethrow_exception(error);
-					}
-				}
-				if (cancelled.load(std::memory_order_acquire) || stop_token.stop_requested()) {
-					{
-						std::unique_lock<std::mutex> state_lock(token_state->mutex);
-						token_state->stopped.store(true, std::memory_order_release);
-						token_state->complete.store(true, std::memory_order_release);
-					}
-					token_state->condition.notify_all();
-					return MakeCompletionToken(
-					    webgpu::CompletionToken{context->instance, std::move(token_state), {}}
-					);
-				}
-
-				auto queue = context->device.GetQueue();
-				{
-					queue.Submit(command_buffers.size(), command_buffers.data());
-				}
-				// A submit Dawn rejects is reported only through the device's uncaptured-error
-				// callback, which the queue-work future below does not observe: without this the
-				// graph would be reported as done even though its work never ran, and the next
-				// readback would wait for that work forever.
-				if (context->errors && context->errors->Failed()) {
-					throw std::runtime_error(
-					    std::format("WebGPU submit failed: {}", context->errors->Message())
-					);
-				}
-#if !defined(__EMSCRIPTEN__)
-				for (auto const& work : presentations) {
-					auto status = work.surface.Present();
-					if (!status) {
-						std::unique_lock<std::mutex> state_lock(token_state->mutex);
-						if (!token_state->error) {
-							token_state->error = std::make_exception_ptr(
-							    std::runtime_error("WebGPU surface present failed")
-							);
-						}
-					}
-				}
-#endif // !defined(__EMSCRIPTEN__)
-				/** @note Browser Canvas presentation occurs when control returns to the
-				 * event loop; Surface::Present is a native-only operation.
-				 */
-				completion_future = queue.OnSubmittedWorkDone(
-					wgpu::CallbackMode::AllowSpontaneous,
-					[token_state](wgpu::QueueWorkDoneStatus status, wgpu::StringView message) noexcept {
-						// May run inline or on a Dawn thread. Capture only CPU state:
-						// no submissions, GPU-object destruction or user receiver calls.
-						std::exception_ptr error;
-						try {
-							if (status != wgpu::QueueWorkDoneStatus::Success) {
-								error = std::make_exception_ptr(
-									std::runtime_error(
-										std::format(
-											"WebGPU queue work failed with status {}: {}",
-											static_cast<int>(status),
-											std::string_view(message.data, message.length)
-										)
-									)
+							if (status != wgpu::MapAsyncStatus::Success) {
+								throw std::runtime_error(
+								    error.empty() ? "Failed to map a WebGPU upload buffer" :
+								                    error
 								);
 							}
-						} catch (...) {
-							error = std::current_exception();
+							upload_mappings.emplace_back(*buffer);
 						}
-						webgpu::PublishCompletion(token_state, std::move(error));
 					}
-				);
-				// Keep the zero-timeout pump for driver progress and device-loss fallback.
-				// Normal completion need not wait for its next round. Never introduce
-				// a long WaitAny holding the device-wide lock.
-				if (api_lock.owns_lock()) {
-					api_lock.unlock();
 				}
-				context->Watch(completion_future, token_state);
 			} catch (...) {
+				release_upload_mappings();
+				throw;
+			}
+
+			auto const encoding_count = plan.batches.size();
+			/** @brief Each batch's optional upload precedes its draws in queue order.
+			 * This preserves snapshots even when batches or submissions share the page.
+			 */
+			std::vector<wgpu::CommandBuffer> command_buffers(encoding_count * 2u);
+			std::vector<std::exception_ptr> recording_errors(encoding_count);
+			std::atomic_bool cancelled = false;
+
+			if (api_lock.owns_lock()) {
+				api_lock.unlock();
+			}
+			if (encoding_count == 1u) {
+				/// A single encoder needs no parallel task dispatch.
+				execution.RecordOneBatch(
+				    0u,
+				    plan,
+				    resources,
+				    bound_resources,
+				    views,
+				    pipelines,
+				    resource_groups,
+				    presentations,
+				    presentation_offsets,
+				    command_buffers,
+				    recording_errors,
+				    cancelled,
+				    stop_token
+				);
+			} else {
+#if defined(__EMSCRIPTEN__)
+				for (std::size_t index = 0u; index < encoding_count; ++index) {
+					execution.RecordOneBatch(
+					    index,
+					    plan,
+					    resources,
+					    bound_resources,
+					    views,
+					    pipelines,
+					    resource_groups,
+					    presentations,
+					    presentation_offsets,
+					    command_buffers,
+					    recording_errors,
+					    cancelled,
+					    stop_token
+					);
+				}
+#else
+				execution.RecordBatches(
+				    plan,
+				    resources,
+				    bound_resources,
+				    views,
+				    pipelines,
+				    resource_groups,
+				    presentations,
+				    presentation_offsets,
+				    command_buffers,
+				    recording_errors,
+				    cancelled,
+				    stop_token
+				);
+#endif // defined(__EMSCRIPTEN__)
+			}
+
+			api_lock = context->m_errors->LockApi();
+			/// Every batch has finished recording, so the upload buffers can be
+			/// flushed and released. They must be unmapped before the queue is asked to
+			/// execute the recorded work, which is why this is not left to scope exit.
+			release_upload_mappings();
+			for (auto const& error : recording_errors) {
+				if (error) {
+					std::rethrow_exception(error);
+				}
+			}
+			if (cancelled.load(std::memory_order_acquire) || stop_token.stop_requested()) {
 				{
 					std::unique_lock<std::mutex> state_lock(token_state->mutex);
-					token_state->error = std::current_exception();
+					token_state->stopped.store(true, std::memory_order_release);
 					token_state->complete.store(true, std::memory_order_release);
 				}
 				token_state->condition.notify_all();
+				return MakeCompletionToken(
+				    webgpu::CompletionToken{context->m_instance, std::move(token_state), {}}
+				);
 			}
-			return MakeCompletionToken(
-			    webgpu::CompletionToken{
-			        context->instance,
-			        std::move(token_state),
-			        completion_future
+
+			auto queue = context->m_device.GetQueue();
+			{
+				std::erase_if(command_buffers, [](auto const& buffer) { return !buffer; });
+				queue.Submit(command_buffers.size(), command_buffers.data());
+			}
+			/// A submit Dawn rejects is reported only through the device's uncaptured-error
+			/// callback, which the queue-work future below does not observe: without this the
+			/// graph would be reported as done even though its work never ran, and the next
+			/// readback would wait for that work forever.
+			if (context->m_errors && context->m_errors->Failed()) {
+				throw std::runtime_error(
+				    std::format("WebGPU submit failed: {}", context->m_errors->Message())
+				);
+			}
+#if !defined(__EMSCRIPTEN__)
+			for (auto const& work : presentations) {
+				auto status = work.surface.Present();
+				if (status != wgpu::Status::Success) {
+					std::unique_lock<std::mutex> state_lock(token_state->mutex);
+					if (!token_state->error) {
+						token_state->error = std::make_exception_ptr(
+						    std::runtime_error("WebGPU surface present failed")
+						);
+					}
+				}
+			}
+#endif // !defined(__EMSCRIPTEN__)
+			/** @note Browser Canvas presentation occurs when control returns to the
+			 * event loop; Surface::Present is a native-only operation.
+			 */
+			completion_future = queue.OnSubmittedWorkDone(
+			    wgpu::CallbackMode::AllowSpontaneous,
+			    [token_state](
+			        wgpu::QueueWorkDoneStatus status,
+			        wgpu::StringView message
+			    ) noexcept {
+				    /// May run inline or on a Dawn thread. Capture only CPU state:
+				    /// no submissions, GPU-object destruction or user receiver calls.
+				    std::exception_ptr error;
+				    try {
+					    if (status != wgpu::QueueWorkDoneStatus::Success) {
+						    error = std::make_exception_ptr(
+						        std::runtime_error(
+						            std::format(
+						                "WebGPU queue work failed with status {}: {}",
+						                static_cast<int>(status),
+						                std::string_view(message.data, message.length)
+						            )
+						        )
+						    );
+					    }
+				    } catch (...) {
+					    error = std::current_exception();
+				    }
+				    webgpu::PublishCompletion(token_state, std::move(error));
 			    }
 			);
+			/// Keep the zero-timeout pump for driver progress and device-loss fallback.
+			/// Normal completion need not wait for its next round. Never introduce
+			/// a long WaitAny holding the device-wide lock.
+			if (api_lock.owns_lock()) {
+				api_lock.unlock();
+			}
+			context->Watch(completion_future, token_state);
+		} catch (...) {
+			{
+				std::unique_lock<std::mutex> state_lock(token_state->mutex);
+				token_state->error = std::current_exception();
+				token_state->complete.store(true, std::memory_order_release);
+			}
+			token_state->condition.notify_all();
 		}
-	};
+		return MakeCompletionToken(
+		    webgpu::CompletionToken{
+		        context->m_instance,
+		        std::move(token_state),
+		        completion_future
+		    }
+		);
+
+	}
 
 } // namespace fyuu_rhi::execution

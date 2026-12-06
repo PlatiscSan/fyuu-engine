@@ -48,15 +48,18 @@ namespace fyuu_rhi {
 	};
 
 	/** @brief Emits inline-storage lifecycle operations where native template definitions are available. */
-	template class details::FastPimpl<PipelineResourceGroupImplementation, 160u>;
 
 	template <class NativePipelineResourceGroup>
 	PipelineResourceGroup MakePipelineResourceGroup(NativePipelineResourceGroup&& native) {
 		return PipelineResourceGroup(
 			PipelineResourceGroup::ImplementationStorage(
-				std::in_place, std::forward<NativePipelineResourceGroup>(native)
+				std::forward<NativePipelineResourceGroup>(native)
 			)
 		);
 	}
 
 } // namespace fyuu_rhi
+
+namespace plastic {
+	template class FastPimpl<fyuu_rhi::PipelineResourceGroupImplementation, 160u>;
+} // namespace plastic

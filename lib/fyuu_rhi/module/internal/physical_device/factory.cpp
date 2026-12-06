@@ -49,15 +49,18 @@ namespace fyuu_rhi {
 	};
 
 	/** @brief Emits inline-storage lifecycle operations where native template definitions are available. */
-	template class details::FastPimpl<PhysicalDeviceImplementation, 96u>;
 
 	template <class NativePhysicalDevice>
 	PhysicalDevice MakePhysicalDevice(NativePhysicalDevice&& native) {
 		return PhysicalDevice(
 			PhysicalDevice::ImplementationStorage(
-				std::in_place, std::forward<NativePhysicalDevice>(native)
+				std::forward<NativePhysicalDevice>(native)
 			)
 		);
 	}
 
 } // namespace fyuu_rhi
+
+namespace plastic {
+	template class FastPimpl<fyuu_rhi::PhysicalDeviceImplementation, 96u>;
+} // namespace plastic

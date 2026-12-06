@@ -61,7 +61,7 @@ module;
 #endif // !defined(__EMSCRIPTEN__)
 
 export module fyuu_rhi:execution;
-import :fast_pimpl;
+import plastic;
 #if defined(__cpp_lib_modules)
 import std;
 #endif // defined(__cpp_lib_modules)
@@ -70,18 +70,25 @@ import :view;
 import :sampler;
 import :pipeline;
 
+namespace fyuu_rhi::details {
+	/** @brief Capacity shared by completion-token storage and its queued receiver capture. */
+	inline constexpr std::size_t CompletionTokenStorageSize = 320u;
+} // namespace fyuu_rhi::details
+
 export namespace fyuu_rhi::execution {
 
-	/// The clip-space convention the application authors its content in. The RHI
-	/// normalizes each backend to the requested orientation so shaders are portable.
-	/// Handedness (left/right-handed) is expressed by the app's projection matrix
-	/// and is not part of rasterization, so it is not represented here.
+	/** @brief Selects the application's NDC Y convention; NDC depth is always [0, 1].
+	 * @note Handedness is determined by the application's projection matrix.
+	 */
 	enum class ClipSpace : std::uint8_t {
-		/// NDC +Y points toward the top of the framebuffer (D3D12, WebGPU and OpenGL
-		/// convention). Vulkan backends compensate with a flipped viewport.
+		/// @brief NDC +Y points toward the framebuffer top; Vulkan flips the viewport.
 		YUp,
-		/// Use each backend's native NDC (Vulkan: +Y down; D3D12/WebGPU/GL: +Y up).
-		ApiNative
+		/// @brief Uses the backend's native Y convention, retaining [0, 1] depth.
+		ApiNative,
+		/** @brief NDC +Y points toward the framebuffer bottom, retaining [0, 1] depth.
+		 * @note Currently supported by Vulkan and OpenGL; other backends reject this value.
+		 */
+		YDown
 	};
 
 	/// Capability requested by a graph node; it does not identify a physical queue.
@@ -105,7 +112,10 @@ export namespace fyuu_rhi::execution {
 		CopyDestination = 1u << 9u,
 		ResolveSource = 1u << 10u,
 		ResolveDestination = 1u << 11u,
-		PresentationSource = 1u << 12u
+		PresentationSource = 1u << 12u,
+		AccelerationStructure = 1u << 13u,
+		AccelerationStructureInput = 1u << 14u,
+		AccelerationStructureScratch = 1u << 15u
 	};
 
 	constexpr ResourceUsage operator|(ResourceUsage lhs, ResourceUsage rhs) noexcept {
@@ -233,7 +243,7 @@ export namespace fyuu_rhi::execution {
 	/// Ends the active render scope.
 	struct EndRendering {};
 
-	/// Binds a registered graphics or compute pipeline.
+	/// Binds a registered graphics, compute, or ray tracing pipeline.
 	struct BindPipeline {
 		std::size_t pipeline;
 	};
@@ -285,9 +295,9 @@ export namespace fyuu_rhi::execution {
 		float height = 0.0f;
 		float minimum_depth = 0.0f;
 		float maximum_depth = 1.0f;
-		/// NDC Y orientation the application authors its clip space in. Backends
-		/// whose native convention differs (Vulkan is Y-down) flip the viewport to
-		/// match. D3D12/WebGPU/OpenGL are natively Y-up, so both values coincide.
+		/** @brief Selects NDC Y orientation without changing the [0, 1] clip-depth range.
+		 * @note OpenGL selects its framebuffer origin to implement the direction.
+		 */
 		ClipSpace clip_space = ClipSpace::YUp;
 	};
 
@@ -314,6 +324,13 @@ export namespace fyuu_rhi::execution {
 		std::uint32_t first_index = 0u;
 		std::int32_t vertex_offset = 0;
 		std::uint32_t first_instance = 0u;
+	};
+
+	/// Dispatches mesh or task workgroups inside a graphics rendering scope.
+	struct DrawMeshTasks {
+		std::uint32_t group_count_x = 1u;
+		std::uint32_t group_count_y = 1u;
+		std::uint32_t group_count_z = 1u;
 	};
 
 	/// Dispatches a three-dimensional compute workgroup grid.
@@ -374,6 +391,20 @@ export namespace fyuu_rhi::execution {
 		bool vertical_sync = true;
 	};
 
+	/// Launches the bound ray generation shader over a three-dimensional grid.
+	struct TraceRays {
+		std::uint32_t width = 1u;
+		std::uint32_t height = 1u;
+		std::uint32_t depth = 1u;
+	};
+
+	/// Builds the destination structure from the registered input and scratch buffers.
+	struct BuildAccelerationStructure {
+		std::size_t destination;
+		std::size_t input;
+		std::size_t scratch;
+	};
+
 	using CommandRecord = std::variant<
 	    BeginRendering,
 	    EndRendering,
@@ -386,7 +417,10 @@ export namespace fyuu_rhi::execution {
 	    Scissor,
 	    Draw,
 	    DrawIndexed,
+	    DrawMeshTasks,
 	    Dispatch,
+	    TraceRays,
+	    BuildAccelerationStructure,
 	    CopyBuffer,
 	    CopyBufferToTexture,
 	    CopyTextureToBuffer,
@@ -1046,6 +1080,10 @@ export namespace fyuu_rhi::execution {
 				RequireQueue(QueueType::Graphics, "Draw requires a graphics node");
 			}
 
+			void operator()(DrawMeshTasks const&) const {
+				RequireQueue(QueueType::Graphics, "DrawMeshTasks requires a graphics node");
+			}
+
 			void operator()(DrawIndexed const&) const {
 				RequireQueue(QueueType::Graphics, "DrawIndexed requires a graphics node");
 			}
@@ -1056,6 +1094,44 @@ export namespace fyuu_rhi::execution {
 				    command.group_count_z == 0u) {
 					throw std::invalid_argument("Dispatch group counts must be non-zero");
 				}
+			}
+
+			void operator()(TraceRays const& command) const {
+				RequireQueue(QueueType::Compute, "TraceRays requires a compute node");
+				if (command.width == 0u || command.height == 0u || command.depth == 0u) {
+					throw std::invalid_argument("TraceRays dimensions must be non-zero");
+				}
+			}
+
+			void operator()(BuildAccelerationStructure const& command) const {
+				RequireQueue(
+				    QueueType::Compute,
+				    "Acceleration structure builds require a compute node"
+				);
+				ValidateAccess(
+				    node,
+				    command.destination,
+				    false,
+				    true,
+				    ResourceUsage::AccelerationStructure,
+				    "Acceleration structure destination requires write access"
+				);
+				ValidateAccess(
+				    node,
+				    command.input,
+				    true,
+				    false,
+				    ResourceUsage::AccelerationStructureInput,
+				    "Acceleration structure input requires read access"
+				);
+				ValidateAccess(
+				    node,
+				    command.scratch,
+				    false,
+				    true,
+				    ResourceUsage::AccelerationStructureScratch,
+				    "Acceleration structure scratch requires write access"
+				);
 			}
 
 			void operator()(CopyBuffer const& command) const {
@@ -1212,7 +1288,8 @@ export namespace fyuu_rhi::execution {
 						rendering = false;
 					} else if (
 					    (std::holds_alternative<Draw>(command) ||
-						 std::holds_alternative<DrawIndexed>(command)) &&
+						 std::holds_alternative<DrawIndexed>(command) ||
+						 std::holds_alternative<DrawMeshTasks>(command)) &&
 					    !rendering
 					) {
 						throw std::invalid_argument(
@@ -1220,6 +1297,8 @@ export namespace fyuu_rhi::execution {
 						);
 					} else if (
 					    (std::holds_alternative<Dispatch>(command) ||
+						 std::holds_alternative<TraceRays>(command) ||
+						 std::holds_alternative<BuildAccelerationStructure>(command) ||
 						 std::holds_alternative<CopyBuffer>(command) ||
 						 std::holds_alternative<CopyBufferToTexture>(command) ||
 						 std::holds_alternative<CopyTextureToBuffer>(command) ||
@@ -1229,7 +1308,8 @@ export namespace fyuu_rhi::execution {
 					    rendering
 					) {
 						throw std::invalid_argument(
-						    "Dispatch, copy, and presentation commands cannot execute in a "
+						    "Dispatch, ray tracing, copy, and presentation commands cannot execute "
+						    "in a "
 						    "rendering scope"
 						);
 					}
@@ -1453,7 +1533,8 @@ export namespace fyuu_rhi::execution {
 			};
 
 			/** @brief Holds an inline completion token plus its engagement flag and operation pointer. */
-			static constexpr std::size_t kInlineSize = fyuu_rhi::details::CompletionTokenStorageSize + 2u * sizeof(void*);
+			static constexpr std::size_t kInlineSize =
+			    fyuu_rhi::details::CompletionTokenStorageSize + 2u * sizeof(void*);
 			static constexpr std::size_t kInlineAlignment = alignof(void*);
 
 			/// Dispatch for the callable type @p Function, choosing where it is stored.
@@ -1487,7 +1568,9 @@ export namespace fyuu_rhi::execution {
 #if defined(__EMSCRIPTEN__)
 				/** @brief Deliver only a terminal GPU result, without suspending a browser callback. */
 				static bool TryInvoke(void* storage) {
-					if constexpr (requires(Function& FunctionObject) { FunctionObject(std::stop_token{}, true); }) {
+					if constexpr (requires(Function& FunctionObject) {
+						              FunctionObject(std::stop_token{}, true);
+					              }) {
 						return (*Target(storage))(std::stop_token{}, true);
 					} else {
 						(*Target(storage))(std::stop_token{});
@@ -1521,12 +1604,12 @@ export namespace fyuu_rhi::execution {
 
 			public:
 				static constexpr Dispatch value{
-					&Invoke,
+				    &Invoke,
 #if defined(__EMSCRIPTEN__)
-					&TryInvoke,
+				    &TryInvoke,
 #endif // defined(__EMSCRIPTEN__)
-					&Destroy,
-					&Move
+				    &Destroy,
+				    &Move
 				};
 			};
 
@@ -1662,7 +1745,9 @@ export namespace fyuu_rhi::execution {
 	 */
 	class CompletionToken {
 	public:
-		using ImplementationStorage = fyuu_rhi::details::FastPimpl<struct CompletionTokenImplementation, fyuu_rhi::details::CompletionTokenStorageSize>;
+		using ImplementationStorage = plastic::FastPimpl<
+		    struct CompletionTokenImplementation,
+		    fyuu_rhi::details::CompletionTokenStorageSize>;
 
 	private:
 		ImplementationStorage m_impl;
@@ -1703,14 +1788,144 @@ export namespace fyuu_rhi::execution {
 	class CommandScheduler;
 	template <class Receiver> class CommandGraphBindings;
 
-	template <class Owner> class PassKey {
-		friend Owner;
+	class CommandGraphBuilder;
+	class CommandGraphResources;
 
-		PassKey() noexcept {
+} // namespace fyuu_rhi::execution
+
+namespace fyuu_rhi::execution {
+	/** @brief Borrows one complete submission only for native validation, recording and enqueueing. */
+	struct CommandExecutionBindings {
+		std::shared_ptr<CommandSchedulerContext> const& owner;
+		ExecutionPlan const& plan;
+		std::span<PlatformHandle const> presentation_targets;
+		std::span<Resource const> resources;
+		std::span<View const> views;
+		std::span<Sampler const> samplers;
+		std::span<Pipeline const> pipelines;
+		std::span<PipelineResourceGroup const> resource_groups;
+		StopTokenView stop_token;
+	};
+
+	/** @brief Owns a planned graph and all its bound objects independently of receiver type. */
+	class CommandGraphSubmission {
+	private:
+		std::shared_ptr<CommandSchedulerContext> m_context;
+		ExecutionPlan m_plan;
+		std::vector<Resource> m_resources;
+		std::vector<View> m_views;
+		std::vector<Sampler> m_samplers;
+		std::vector<Pipeline> m_pipelines;
+		std::vector<PipelineResourceGroup> m_resource_groups;
+		std::vector<PlatformHandle> m_presentation_targets;
+
+		template <class Value>
+		static void BindAt(std::vector<Value>& bindings, std::size_t index, Value&& value) {
+			if (index >= bindings.size()) {
+				throw std::out_of_range("Command graph binding index is out of range");
+			}
+			if (bindings[index]) {
+				throw std::logic_error("Command graph binding is already occupied");
+			}
+			if (!value) {
+				throw std::invalid_argument("Cannot bind an empty command graph object");
+			}
+			bindings[index] = std::move(value);
 		}
 
-		PassKey(PassKey const&) noexcept {
+		template <class Value>
+		static void ValidateBindings(std::vector<Value> const& bindings) {
+			for (auto const& binding : bindings) {
+				if (!binding) {
+					throw std::invalid_argument("Command graph contains an unbound object");
+				}
+			}
 		}
+
+	public:
+		CommandGraphSubmission(
+		    std::shared_ptr<CommandSchedulerContext> const& context, ExecutionPlan&& plan
+		) :
+		    m_context(context), m_plan(std::move(plan)),
+		    m_resources(m_plan.bindings.resource_count), m_views(m_plan.bindings.view_count),
+		    m_samplers(m_plan.bindings.sampler_count), m_pipelines(m_plan.bindings.pipeline_count),
+		    m_resource_groups(m_plan.bindings.resource_group_count) {
+		}
+
+		void BindResource(std::size_t index, Resource&& resource) {
+			BindAt(m_resources, index, std::move(resource));
+		}
+
+		void BindView(std::size_t index, View&& view) {
+			BindAt(m_views, index, std::move(view));
+		}
+
+		void BindSampler(std::size_t index, Sampler&& sampler) {
+			BindAt(m_samplers, index, std::move(sampler));
+		}
+
+		void BindPipeline(std::size_t index, Pipeline&& pipeline) {
+			BindAt(m_pipelines, index, std::move(pipeline));
+		}
+
+		void BindResourceGroup(std::size_t index, PipelineResourceGroup&& group) {
+			BindAt(m_resource_groups, index, std::move(group));
+		}
+
+		template <class... PlatformHandleArgs>
+		void SetPresentationTarget(PlatformHandleArgs&&... args) {
+			m_presentation_targets.emplace_back(std::forward<PlatformHandleArgs>(args)...);
+		}
+
+	private:
+		/** @brief Rejects missing bindings and presentation targets before any native submission. */
+		void Validate() const {
+			ValidateBindings(m_resources);
+			ValidateBindings(m_views);
+			ValidateBindings(m_samplers);
+			ValidateBindings(m_pipelines);
+			ValidateBindings(m_resource_groups);
+			for (auto const& batch : m_plan.batches) {
+				for (auto const& node : batch.nodes) {
+					for (auto const& command : node.commands) {
+						if (auto present = std::get_if<Present>(&command);
+						    present && present->target >= m_presentation_targets.size()) {
+							throw std::invalid_argument("Present contains an unbound presentation target");
+						}
+					}
+				}
+			}
+		}
+
+	public:
+		/** @brief Executes the owned binding set; the operation retains it through terminal delivery. */
+		CompletionToken Execute(StopTokenView stop_token);
+
+		/** @brief Transfers every slot to the terminal receiver after completion or pre-submit failure. */
+		CommandGraphResources ReleaseBindings() noexcept;
+	};
+} // namespace fyuu_rhi::execution
+
+export namespace fyuu_rhi::execution {
+	/**
+	 * @brief Copyable entry point for building and submitting command graphs.
+	 *
+	 * Copies share native scheduling state. Independent graphs may execute
+	 * concurrently; synchronization is restricted to native objects that require it.
+	 */
+	class CommandScheduler {
+	private:
+		std::shared_ptr<struct CommandSchedulerContext> m_impl;
+
+	public:
+		CommandScheduler() noexcept = default;
+
+		explicit CommandScheduler(std::shared_ptr<CommandSchedulerContext> const& impl) noexcept :
+		    m_impl(impl) {
+		}
+
+		/// Starts a fresh graph without reserving queues or creating GPU sync objects.
+		CommandGraphBuilder schedule() const noexcept;
 	};
 
 	/**
@@ -1727,7 +1942,12 @@ export namespace fyuu_rhi::execution {
 		std::vector<Pipeline> m_pipelines;
 		std::vector<PipelineResourceGroup> m_resource_groups;
 
-		template <class Receiver> friend class CommandGraphBindings;
+		/**
+		 * @brief Allows only the graph's owning submission to transfer all terminal result slots.
+		 * @note Public Take operations consume individual objects and cannot reconstruct the
+		 * private slot layout, including empty slots returned after incomplete binding.
+		 */
+		friend CommandGraphResources CommandGraphSubmission::ReleaseBindings() noexcept;
 
 		template <class Value> static Value Take(std::vector<Value>& values, std::size_t index) {
 			if (index >= values.size()) {
@@ -1773,6 +1993,19 @@ export namespace fyuu_rhi::execution {
 			return Take(m_resource_groups, index);
 		}
 	};
+
+} // namespace fyuu_rhi::execution
+
+namespace fyuu_rhi::execution {
+	inline CommandGraphResources CommandGraphSubmission::ReleaseBindings() noexcept {
+		return CommandGraphResources(
+		    std::move(m_resources), std::move(m_views), std::move(m_samplers),
+		    std::move(m_pipelines), std::move(m_resource_groups)
+		);
+	}
+} // namespace fyuu_rhi::execution
+
+export namespace fyuu_rhi::execution {
 
 #if defined(__cpp_lib_senders) && __cpp_lib_senders >= 202406L
 	template <class Receiver>
@@ -1821,7 +2054,12 @@ export namespace fyuu_rhi::execution {
 		    std::execution::set_stopped_t()>;
 #endif // defined(__cpp_lib_senders) && __cpp_lib_senders >= 202406L
 	private:
-		friend class CommandScheduler;
+		/**
+		 * @brief Allows schedule() alone to attach a fresh builder to the scheduler's context.
+		 * @note No public context accessor exists; preserving that association requires
+		 * constructing the builder here rather than exposing scheduler storage.
+		 */
+		friend CommandGraphBuilder CommandScheduler::schedule() const noexcept;
 
 		std::shared_ptr<CommandSchedulerContext> m_context;
 		ExecutionGraph m_graph;
@@ -1839,9 +2077,18 @@ export namespace fyuu_rhi::execution {
 		}
 
 	public:
+		class Node;
+
+		[[nodiscard]] Node CreateNode(QueueType queue, std::optional<Node> const& dependency);
+
 		/** @brief Lightweight handle used to edit one node owned by its builder. */
 		class Node {
-			friend class CommandGraphBuilder;
+			/**
+			 * @brief Allows only node creation to mint a handle for an appended graph slot.
+			 * @note A public handle constructor would permit arbitrary builder/index pairs
+			 * without the graph append and dependency validation performed by CreateNode.
+			 */
+			friend Node CommandGraphBuilder::CreateNode(QueueType, std::optional<Node> const&);
 
 			CommandGraphBuilder* m_builder;
 			std::size_t m_index;
@@ -1897,81 +2144,28 @@ export namespace fyuu_rhi::execution {
 			return m_graph.bindings.resource_group_count++;
 		}
 
-		[[nodiscard]] Node CreateNode(
-		    QueueType queue = QueueType::Graphics,
-		    std::optional<Node> const& dependency = std::nullopt
-		) {
-			auto id = m_graph.nodes.size();
-			m_graph.nodes.push_back({.id = id, .queue = queue});
-			Node node{this, id};
-			if (dependency) {
-				node.DependsOn(*dependency);
-			}
-			return node;
-		}
-
 		template <class Receiver>
 		    requires CommandGraphReceiver<std::remove_cvref_t<Receiver>>
 		CommandGraphBindings<std::remove_cvref_t<Receiver>> connect(Receiver&& receiver) &&;
 	};
 
-	/**
-	 * @brief Copyable entry point for building and submitting command graphs.
-	 *
-	 * Copies share native scheduling state. Independent graphs may execute
-	 * concurrently; synchronization is restricted to native objects that require it.
-	 */
-	class CommandScheduler {
-	private:
-		std::shared_ptr<struct CommandSchedulerContext> m_impl;
+	inline CommandGraphBuilder CommandScheduler::schedule() const noexcept {
+		return CommandGraphBuilder{m_impl};
+	}
 
-		CompletionToken Execute(
-		    ExecutionPlan const&,
-		    std::span<PlatformHandle const>,
-		    std::span<Resource const>,
-		    std::span<View const>,
-		    std::span<Sampler const>,
-		    std::span<Pipeline const>,
-		    std::span<PipelineResourceGroup const>,
-		    StopTokenView
-		);
-
-	public:
-		template <class Receiver>
-		CompletionToken Execute(
-		    PassKey<CommandGraphBindings<Receiver>>,
-		    ExecutionPlan const& plan,
-		    std::span<PlatformHandle const> presentation_targets,
-		    std::span<Resource const> resources,
-		    std::span<View const> views,
-		    std::span<Sampler const> samplers,
-		    std::span<Pipeline const> pipelines,
-		    std::span<PipelineResourceGroup const> resource_groups,
-		    StopTokenView stop_token
-		) {
-			return Execute(
-			    plan,
-			    presentation_targets,
-			    resources,
-			    views,
-			    samplers,
-			    pipelines,
-			    resource_groups,
-			    stop_token
-			);
+	inline CommandGraphBuilder::Node CommandGraphBuilder::CreateNode(
+	    QueueType queue = QueueType::Graphics,
+	    std::optional<Node> const& dependency = std::nullopt
+	) {
+		auto id = m_graph.nodes.size();
+		m_graph.nodes.push_back({.id = id, .queue = queue});
+		Node node{this, id};
+		if (dependency) {
+			node.DependsOn(*dependency);
 		}
+		return node;
 
-		CommandScheduler() noexcept = default;
-
-		explicit CommandScheduler(std::shared_ptr<CommandSchedulerContext> const& impl) noexcept :
-		    m_impl(impl) {
-		}
-
-		/// Starts a fresh graph without reserving queues or creating GPU sync objects.
-		CommandGraphBuilder schedule() const noexcept {
-			return CommandGraphBuilder{m_impl};
-		}
-	};
+	}
 
 	/**
 	 * @brief Move-only operation state containing a planned graph and its GPU objects.
@@ -1989,89 +2183,14 @@ export namespace fyuu_rhi::execution {
 
 	private:
 		struct OperationStateContext {
-			CommandScheduler scheduler;
-			ExecutionPlan plan;
-			std::vector<Resource> resources;
-			std::vector<View> views;
-			std::vector<Sampler> samplers;
-			std::vector<Pipeline> pipelines;
-			std::vector<PipelineResourceGroup> resource_groups;
-			std::vector<PlatformHandle> presentation_targets;
+			CommandGraphSubmission submission;
 			Receiver receiver;
-
-			OperationStateContext(
-			    CommandScheduler const& scheduler_,
-			    ExecutionPlan&& plan_,
-			    Receiver&& receiver_
-			) :
-			    scheduler(scheduler_), plan(std::move(plan_)),
-			    resources(plan.bindings.resource_count), views(plan.bindings.view_count),
-			    samplers(plan.bindings.sampler_count), pipelines(plan.bindings.pipeline_count),
-			    resource_groups(plan.bindings.resource_group_count),
-			    receiver(std::move(receiver_)) {
-			}
 		};
 
 		std::unique_ptr<OperationStateContext> m_context;
 
-		template <class Value>
-		static void BindAt(std::vector<Value>& bindings, std::size_t index, Value&& value) {
-			if (index >= bindings.size()) {
-				throw std::out_of_range("Command graph binding index is out of range");
-			}
-			if (bindings[index]) {
-				throw std::logic_error("Command graph binding is already occupied");
-			}
-			bindings[index] = std::move(value);
-		}
-
-		template <class Value>
-		static void ValidateBindings(std::vector<Value> const& bindings, char const* message) {
-			for (auto const& binding : bindings) {
-				if (!binding) {
-					throw std::invalid_argument(message);
-				}
-			}
-		}
-
-		void ValidateBindings() const {
-			ValidateBindings(m_context->resources, "Command graph contains an unbound resource");
-			ValidateBindings(m_context->views, "Command graph contains an unbound view");
-			ValidateBindings(m_context->samplers, "Command graph contains an unbound sampler");
-			ValidateBindings(m_context->pipelines, "Command graph contains an unbound pipeline");
-			ValidateBindings(
-			    m_context->resource_groups,
-			    "Command graph contains an unbound pipeline resource group"
-			);
-		}
-
-		void ValidatePresentationTargets() const {
-			for (auto const& batch : m_context->plan.batches) {
-				for (auto const& node : batch.nodes) {
-					for (auto const& command : node.commands) {
-						if (auto present = std::get_if<Present>(&command);
-						    present && present->target >= m_context->presentation_targets.size()) {
-							throw std::invalid_argument(
-							    "Present contains an unbound presentation target"
-							);
-						}
-					}
-				}
-			}
-		}
-
-		static CommandGraphResources ReleaseBindings(OperationStateContext& context) noexcept {
-			return CommandGraphResources(
-			    std::move(context.resources),
-			    std::move(context.views),
-			    std::move(context.samplers),
-			    std::move(context.pipelines),
-			    std::move(context.resource_groups)
-			);
-		}
-
 		static void SetValue(std::unique_ptr<OperationStateContext>&& context) noexcept {
-			auto resources = ReleaseBindings(*context);
+			auto resources = context->submission.ReleaseBindings();
 #if defined(__cpp_lib_senders) && __cpp_lib_senders >= 202406L
 			std::execution::set_value(std::move(context->receiver), std::move(resources));
 #else
@@ -2083,7 +2202,7 @@ export namespace fyuu_rhi::execution {
 		    std::unique_ptr<OperationStateContext>&& context,
 		    std::exception_ptr&& error
 		) noexcept {
-			context->receiver.RecoverBindings(ReleaseBindings(*context));
+			context->receiver.RecoverBindings(context->submission.ReleaseBindings());
 #if defined(__cpp_lib_senders) && __cpp_lib_senders >= 202406L
 			std::execution::set_error(std::move(context->receiver), std::move(error));
 #else
@@ -2092,7 +2211,7 @@ export namespace fyuu_rhi::execution {
 		}
 
 		static void SetStopped(std::unique_ptr<OperationStateContext>&& context) noexcept {
-			context->receiver.RecoverBindings(ReleaseBindings(*context));
+			context->receiver.RecoverBindings(context->submission.ReleaseBindings());
 #if defined(__cpp_lib_senders) && __cpp_lib_senders >= 202406L
 			std::execution::set_stopped(std::move(context->receiver));
 #else
@@ -2102,14 +2221,13 @@ export namespace fyuu_rhi::execution {
 
 	public:
 		CommandGraphBindings(
-		    CommandScheduler const& scheduler,
+		    std::shared_ptr<CommandSchedulerContext> const& scheduler_context,
 		    ExecutionPlan&& plan,
 		    Receiver&& receiver
 		) :
 		    m_context(
 		        std::make_unique<OperationStateContext>(
-		            scheduler,
-		            std::move(plan),
+		            CommandGraphSubmission{scheduler_context, std::move(plan)},
 		            std::move(receiver)
 		        )
 		    ) {
@@ -2122,28 +2240,46 @@ export namespace fyuu_rhi::execution {
 		~CommandGraphBindings() noexcept = default;
 
 		void BindResource(std::size_t index, Resource&& resource) {
-			BindAt(m_context->resources, index, std::move(resource));
+			if (!m_context) {
+				throw std::logic_error("Cannot change bindings after the graph operation starts");
+			}
+			m_context->submission.BindResource(index, std::move(resource));
 		}
 
 		void BindView(std::size_t index, View&& view) {
-			BindAt(m_context->views, index, std::move(view));
+			if (!m_context) {
+				throw std::logic_error("Cannot change bindings after the graph operation starts");
+			}
+			m_context->submission.BindView(index, std::move(view));
 		}
 
 		void BindSampler(std::size_t index, Sampler&& sampler) {
-			BindAt(m_context->samplers, index, std::move(sampler));
+			if (!m_context) {
+				throw std::logic_error("Cannot change bindings after the graph operation starts");
+			}
+			m_context->submission.BindSampler(index, std::move(sampler));
 		}
 
 		void BindPipeline(std::size_t index, Pipeline&& pipeline) {
-			BindAt(m_context->pipelines, index, std::move(pipeline));
+			if (!m_context) {
+				throw std::logic_error("Cannot change bindings after the graph operation starts");
+			}
+			m_context->submission.BindPipeline(index, std::move(pipeline));
 		}
 
 		void BindResourceGroup(std::size_t index, PipelineResourceGroup&& resource_group) {
-			BindAt(m_context->resource_groups, index, std::move(resource_group));
+			if (!m_context) {
+				throw std::logic_error("Cannot change bindings after the graph operation starts");
+			}
+			m_context->submission.BindResourceGroup(index, std::move(resource_group));
 		}
 
 		template <class... PlatformHandleArgs>
 		CommandGraphBindings& SetPresentationTarget(PlatformHandleArgs&&... args) {
-			m_context->presentation_targets.emplace_back(std::forward<PlatformHandleArgs>(args)...);
+			if (!m_context) {
+				throw std::logic_error("Cannot change presentation targets after the graph operation starts");
+			}
+			m_context->submission.SetPresentationTarget(std::forward<PlatformHandleArgs>(args)...);
 			return *this;
 		}
 
@@ -2158,52 +2294,40 @@ export namespace fyuu_rhi::execution {
 						SetStopped(std::move(m_context));
 						return;
 					}
-					ValidateBindings();
-					ValidatePresentationTargets();
-					if (stop_token.stop_requested()) {
-						SetStopped(std::move(m_context));
-						return;
-					}
-					auto token = m_context->scheduler.Execute(
-					    PassKey<CommandGraphBindings>{},
-					    m_context->plan,
-					    m_context->presentation_targets,
-					    m_context->resources,
-					    m_context->views,
-					    m_context->samplers,
-					    m_context->pipelines,
-					    m_context->resource_groups,
-					    stop_token
-					);
+					auto token = m_context->submission.Execute(stop_token);
 					if (token.IsStopped()) {
 						SetStopped(std::move(m_context));
 						return;
 					}
 					/** @brief Captures the inline token without another completion-task allocation. */
-					auto Complete = [operation = std::move(m_context),
-							 token = std::move(token)](std::stop_token pool_stop, bool poll_only = false) mutable noexcept -> bool {
-								/** @brief Browser delivery checks readiness before entering the native wait. */
-								if (poll_only && !token.Poll()) {
-									return false;
-								}
-						        // false means the wait observed a stop request. Anything else
-						        // is a terminal state whose result is safe to deliver, so a
-						        // bounded wait must never report false on its own.
-						        if (!token.Wait(pool_stop)) {
-							        SetStopped(std::move(operation));
-							        return true;
-						        }
-						        if (auto error = token.Error()) {
-							        SetError(std::move(operation), std::move(error));
-						        } else if (token.IsStopped()) {
-							        SetStopped(std::move(operation));
-						        } else {
-							        SetValue(std::move(operation));
-						        }
-								return true;
-					        };
+					auto Complete = [operation = std::move(m_context), token = std::move(token)](
+					                    std::stop_token pool_stop,
+					                    bool poll_only = false
+					                ) mutable noexcept -> bool {
+						/** @brief Browser delivery checks readiness before entering the native wait. */
+						if (poll_only && !token.Poll()) {
+							return false;
+						}
+						// false means the wait observed a stop request. Anything else
+						// is a terminal state whose result is safe to deliver, so a
+						// bounded wait must never report false on its own.
+						if (!token.Wait(pool_stop)) {
+							SetStopped(std::move(operation));
+							return true;
+						}
+						if (auto error = token.Error()) {
+							SetError(std::move(operation), std::move(error));
+						} else if (token.IsStopped()) {
+							SetStopped(std::move(operation));
+						} else {
+							SetValue(std::move(operation));
+						}
+						return true;
+					};
 					static_assert(details::CompletionTask::FitsInline<decltype(Complete)>);
-					details::EnqueueCompletionTask(details::MakeCompletionTask(std::move(Complete)));
+					details::EnqueueCompletionTask(
+					    details::MakeCompletionTask(std::move(Complete))
+					);
 				};
 #if defined(__cpp_lib_senders) && __cpp_lib_senders >= 202406L
 				auto env = std::execution::get_env(m_context->receiver);
@@ -2253,7 +2377,7 @@ export namespace fyuu_rhi::execution {
 	    Receiver&& receiver
 	) && {
 		return CommandGraphBindings<std::remove_cvref_t<Receiver>>(
-		    CommandScheduler{m_context},
+		    m_context,
 		    details::CompileExecutionPlan(std::move(m_graph)),
 		    std::forward<Receiver>(receiver)
 		);

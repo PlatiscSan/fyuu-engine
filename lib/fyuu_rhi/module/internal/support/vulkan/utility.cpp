@@ -8,10 +8,9 @@ module;
 
 #include <array>
 #endif // !defined(__cpp_lib_modules)
-#if !defined(__APPLE__) && defined(__clang__) && defined(_MSVC_STL_VERSION)
-#define FYUU_RHI_USE_VULKAN_HEADER
+#if !defined(__APPLE__) && defined(FYUU_RHI_USE_VULKAN_HEADER)
 #include <vulkan/vulkan_shared.hpp>
-#endif // !defined(__APPLE__) && defined(__clang__) && defined(_MSVC_STL_VERSION)
+#endif // !defined(__APPLE__) && defined(FYUU_RHI_USE_VULKAN_HEADER)
 
 #endif // !defined(__EMSCRIPTEN__)
 
@@ -88,7 +87,7 @@ namespace fyuu_rhi::vulkan {
 		vk::ImageType result = vk::ImageType::e2D;
 		bool found = false;
 		for (auto const& [flag, dimension] : dimensions) {
-			if (!flags.Test(flag)) {
+			if (!flags.Contains(flag)) {
 				continue;
 			}
 			if (found) {
@@ -168,7 +167,7 @@ namespace fyuu_rhi::vulkan {
 		};
 		vk::Format result = vk::Format::eUndefined;
 		for (auto const& [flag, format] : formats) {
-			if (!flags.Test(flag)) {
+			if (!flags.Contains(flag)) {
 				continue;
 			}
 			if (result != vk::Format::eUndefined) {
@@ -203,7 +202,7 @@ namespace fyuu_rhi::vulkan {
 		vk::SampleCountFlagBits result = vk::SampleCountFlagBits::e1;
 		bool found = false;
 		for (auto const& [flag, count] : counts) {
-			if (!flags.Test(flag)) {
+			if (!flags.Contains(flag)) {
 				continue;
 			}
 			if (found) {
@@ -217,10 +216,10 @@ namespace fyuu_rhi::vulkan {
 
 	vk::ImageTiling ImageTiling(ResourceFlags const& flags) {
 		using Bits = ResourceFlagBits;
-		if (flags.TestMultipleInRange(Bits::DeviceLocal, Bits::DeviceReadback)) {
+		if (flags.HasMultipleInRange(Bits::DeviceLocal, Bits::DeviceReadback)) {
 			throw std::invalid_argument("A Vulkan texture requires at most one memory access policy");
 		}
-		return flags.Test(Bits::HostVisible) || flags.Test(Bits::DeviceReadback) ? 
+		return flags.Contains(Bits::HostVisible) || flags.Contains(Bits::DeviceReadback) ?
 			vk::ImageTiling::eLinear : 
 			vk::ImageTiling::eOptimal;
 	}
@@ -228,27 +227,27 @@ namespace fyuu_rhi::vulkan {
 	vk::ImageUsageFlags ImageUsage(ResourceFlags const& flags, vk::Format format) {
 		using Bits = ResourceFlagBits;
 		vk::ImageUsageFlags result;
-		if (flags.Test(Bits::CopySRC)) {
+		if (flags.Contains(Bits::CopySRC)) {
 			result |= vk::ImageUsageFlagBits::eTransferSrc;
 		}
-		if (flags.Test(Bits::CopyDST)) {
+		if (flags.Contains(Bits::CopyDST)) {
 			result |= vk::ImageUsageFlagBits::eTransferDst;
 		}
-		if (flags.Test(Bits::TextureBinding)) {
+		if (flags.Contains(Bits::TextureBinding)) {
 			result |= vk::ImageUsageFlagBits::eSampled;
 		}
-		if (flags.Test(Bits::StorageBinding)) {
+		if (flags.Contains(Bits::StorageBinding)) {
 			result |= vk::ImageUsageFlagBits::eStorage;
 		}
-		if (flags.Test(Bits::RenderAttachment)) {
+		if (flags.Contains(Bits::RenderAttachment)) {
 			result |= IsDepthStencilFormat(format) ?
 				vk::ImageUsageFlagBits::eDepthStencilAttachment :
 				vk::ImageUsageFlagBits::eColorAttachment;
 		}
-		if (flags.Test(Bits::TransientAttachment)) {
+		if (flags.Contains(Bits::TransientAttachment)) {
 			result |= vk::ImageUsageFlagBits::eTransientAttachment;
 		}
-		if (flags.Test(Bits::StorageAttachment)) {
+		if (flags.Contains(Bits::StorageAttachment)) {
 			result |= vk::ImageUsageFlagBits::eInputAttachment;
 		}
 		return result;
@@ -267,7 +266,7 @@ namespace fyuu_rhi::vulkan {
 		vk::ImageViewType result = vk::ImageViewType::e2D;
 		bool found = false;
 		for (auto const& [flag, type] : types) {
-			if (!flags.Test(flag)) {
+			if (!flags.Contains(flag)) {
 				continue;
 			}
 			if (found) {
@@ -320,9 +319,9 @@ namespace fyuu_rhi::vulkan {
 
 	vk::ImageAspectFlags ImageAspect(fyuu_rhi::ResourceFlags const& flags, vk::Format format) {
 		using Bits = ResourceFlagBits;
-		bool plane0 = flags.Test(Bits::TextureViewAspectPlane0Only);
-		bool plane1 = flags.Test(Bits::TextureViewAspectPlane1Only);
-		bool plane2 = flags.Test(Bits::TextureViewAspectPlane2Only);
+		bool plane0 = flags.Contains(Bits::TextureViewAspectPlane0Only);
+		bool plane1 = flags.Contains(Bits::TextureViewAspectPlane1Only);
+		bool plane2 = flags.Contains(Bits::TextureViewAspectPlane2Only);
 		if (plane0 || plane1 || plane2) {
 			// At most one plane aspect may be requested; the plane count is a format
 			// constant, and disjoint device support is validated at image creation.
@@ -362,8 +361,8 @@ namespace fyuu_rhi::vulkan {
 		}
 		// Depth-only and stencil-only are mutually exclusive; neither set means the
 		// combined depth|stencil aspect.
-		bool depth_only = flags.Test(Bits::TextureViewAspectDepthOnly);
-		bool stencil_only = flags.Test(Bits::TextureViewAspectStencilOnly);
+		bool depth_only = flags.Contains(Bits::TextureViewAspectDepthOnly);
+		bool stencil_only = flags.Contains(Bits::TextureViewAspectStencilOnly);
 		if (depth_only && stencil_only) {
 			throw std::invalid_argument("A Vulkan depth/stencil view cannot be both depth-only and stencil-only");
 		}
@@ -381,6 +380,40 @@ namespace fyuu_rhi::vulkan {
 			aspect |= vk::ImageAspectFlagBits::eStencil;
 		}
 		return aspect;
+	}
+
+	/**
+	 * @brief Builds the geometry description shared by acceleration structure sizing and recording.
+	 * @param type Bottom level describes a non-indexed float3 triangle list; top level describes
+	 * packed instances.
+	 * @param address Device address of the vertex or instance input; zero while sizing.
+	 * @param count Triangle count for a bottom level and instance count for a top level.
+	 */
+	vk::AccelerationStructureGeometryKHR AccelerationGeometry(
+		vk::AccelerationStructureTypeKHR type,
+		vk::DeviceAddress address,
+		std::uint32_t count
+	) noexcept {
+		vk::AccelerationStructureGeometryKHR geometry{};
+		if (type == vk::AccelerationStructureTypeKHR::eBottomLevel) {
+			geometry.geometryType = vk::GeometryTypeKHR::eTriangles;
+			geometry.geometry.triangles = vk::AccelerationStructureGeometryTrianglesDataKHR{
+			    vk::Format::eR32G32B32Sfloat,
+			    vk::DeviceOrHostAddressConstKHR{address},
+			    sizeof(float) * 3u,
+			    count * 3u,
+			    vk::IndexType::eNoneKHR
+			};
+			geometry.flags = vk::GeometryFlagBitsKHR::eOpaque;
+		}
+		else {
+			geometry.geometryType = vk::GeometryTypeKHR::eInstances;
+			geometry.geometry.instances = vk::AccelerationStructureGeometryInstancesDataKHR{
+			    vk::False,
+			    vk::DeviceOrHostAddressConstKHR{address}
+			};
+		}
+		return geometry;
 	}
 
 } // namespace fyuu_rhi::vulkan

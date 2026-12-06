@@ -30,24 +30,36 @@ import std;
 #endif // defined(__cpp_lib_modules)
 import :core;
 import :execution;
+import :lru;
+import :cache;
+import :log;
 import :pipeline;
 import :d3d12_descriptor_allocator;
 import :d3d12_device_removal_tracker;
-import plastic.static_hash_table;
-import plastic.static_list;
-import plastic.lru;
 
 namespace fyuu_rhi::d3d12 {
 
 	struct Instance {
+		/// @brief Diagnostics; declared first so it outlives every member that reports through it.
+		fyuu_rhi::log::LoggerHandle log;
+		/// @brief Cache; declared first so it outlives every member that uses it.
+		cache::CacheHandle cache;
 		Microsoft::WRL::ComPtr<IDXGIFactory2> factory;
 	};
 
 	struct PhysicalDevice {
+		/// @brief Diagnostics borrowed from the owning instance.
+		fyuu_rhi::log::Logger* log = nullptr;
+		/// @brief Cache borrowed from the owning instance.
+		cache::Cache* cache = nullptr;
 		Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter;
 	};
 
 	struct LogicalDevice {
+		/// @brief Diagnostics borrowed from the owning instance; outlives the teardown paths.
+		fyuu_rhi::log::Logger* log = nullptr;
+		/// @brief Cache borrowed from the owning instance.
+		cache::Cache* cache = nullptr;
 		DeviceRemovalTracker rm_tracker;
 		Microsoft::WRL::ComPtr<D3D12MA::Allocator> memory_allocator;
 		DescriptorAllocator resource_descriptors;
@@ -75,32 +87,24 @@ namespace fyuu_rhi::d3d12 {
 			bool tearing_supported = false;
 		};
 
-		using List = plastic::ds::StaticList<
-			std::pair<HWND const, SwapChain>,
-			32u
-		>;
-		using HashTable = plastic::ds::StaticHashTable<
-			HWND const,
-			List::iterator,
-			32u,
-			std::hash<HWND>
-		>;
-
-		plastic::ds::LRUCache<HashTable, List, 32u> cache;
+		/// @brief Bounded map from a window handle to its swapchain; least recent is evicted.
+		fyuu_rhi::LRUCache<HWND, SwapChain, 32u, std::hash<HWND>> cache;
 		std::mutex mutex;
 	};
 
 	struct QueueContext final : std::enable_shared_from_this<QueueContext> {
 		using PresentationContext = d3d12::PresentationContext;
 
-		struct ManagedCommandList {
-			std::shared_ptr<QueueContext> owner;
-			Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> impl;
-			std::vector<ManagedDescriptorRange> descriptors;
-			std::uint64_t fence_value = 0u;
-			bool is_open = false;
+		/** @brief Retires submitted work before recycling its native command list. */
+		class ManagedCommandList {
+		public:
+			std::shared_ptr<QueueContext> m_owner;
+			Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> m_impl;
+			std::vector<ManagedDescriptorRange> m_descriptors;
+			std::uint64_t m_fence_value = 0u;
+			bool m_is_open = false;
 			/// @brief Recent graph demand used only to retain already-retired lists.
-			std::size_t retention_demand = 1u;
+			std::size_t m_retention_demand = 1u;
 
 			ManagedCommandList(
 				std::shared_ptr<QueueContext> const& owner,
@@ -108,21 +112,21 @@ namespace fyuu_rhi::d3d12 {
 				std::uint64_t fence_value,
 				bool is_open
 			) noexcept
-				: owner(owner),
-				impl(std::move(impl)),
-				fence_value(fence_value),
-				is_open(is_open) {
+				: m_owner(owner),
+				m_impl(std::move(impl)),
+				m_fence_value(fence_value),
+				m_is_open(is_open) {
 			}
 
 			ManagedCommandList(ManagedCommandList const&) = delete;
 			ManagedCommandList& operator=(ManagedCommandList const&) = delete;
 			ManagedCommandList(ManagedCommandList&& other) noexcept
-				: owner(std::move(other.owner)),
-				impl(std::move(other.impl)),
-				descriptors(std::move(other.descriptors)),
-				fence_value(std::exchange(other.fence_value, 0u)),
-				is_open(std::exchange(other.is_open, false)),
-				retention_demand(std::exchange(other.retention_demand, 0u)) {
+				: m_owner(std::move(other.m_owner)),
+				m_impl(std::move(other.m_impl)),
+				m_descriptors(std::move(other.m_descriptors)),
+				m_fence_value(std::exchange(other.m_fence_value, 0u)),
+				m_is_open(std::exchange(other.m_is_open, false)),
+				m_retention_demand(std::exchange(other.m_retention_demand, 0u)) {
 			}
 			ManagedCommandList& operator=(ManagedCommandList&& other) noexcept;
 			~ManagedCommandList() noexcept;
@@ -162,6 +166,23 @@ namespace fyuu_rhi::d3d12 {
 		Microsoft::WRL::ComPtr<D3D12MA::Allocation> allocation;
 		/// @brief Creation default used only by attachment ClearDefault operations.
 		TextureClearValue default_clear_value{};
+		/// @brief Marks the buffer as a build input: BLAS vertex data or packed TLAS instances.
+		bool acceleration_input = false;
+		/// @brief Marks the buffer as acceleration structure scratch storage.
+		bool acceleration_scratch = false;
+		/** @brief Acceleration structure level and build parameters of a buffer backing one. */
+		struct AccelerationState {
+			/// @brief Bottom level is built from triangles; top level from packed instances.
+			D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE type;
+			/// @brief Triangle count for a BLAS and instance count for a TLAS.
+			std::uint32_t count;
+			/// @brief Scratch bytes the build of this structure requires.
+			std::uint64_t scratch_size;
+			/// @brief Packed instance buffer address a TLAS build must consume.
+			D3D12_GPU_VIRTUAL_ADDRESS instance_input;
+		};
+		/// @brief Engaged only while this buffer backs an acceleration structure.
+		std::optional<AccelerationState> acceleration;
 	};
 
 	struct View {
@@ -199,6 +220,18 @@ namespace fyuu_rhi::d3d12 {
 		std::vector<ConstantRange> constant_ranges;
 		D3D_PRIMITIVE_TOPOLOGY primitive_topology = D3D_PRIMITIVE_TOPOLOGY_UNDEFINED;
 		bool compute = false;
+		/// @brief Marks a mesh pipeline, which dispatches mesh groups instead of vertices.
+		bool mesh = false;
+		/** @brief Ray tracing state object and shader binding table of a ray tracing pipeline. */
+		struct RayTracingState {
+			Microsoft::WRL::ComPtr<ID3D12StateObject> pipeline;
+			/// @brief Shader binding table storage consumed by DispatchRays.
+			Microsoft::WRL::ComPtr<ID3D12Resource> shader_table;
+			/// @brief Shader table regions; Width, Height, and Depth are set per dispatch.
+			D3D12_DISPATCH_RAYS_DESC tables{};
+		};
+		/// @brief Engaged only on ray tracing pipelines.
+		std::optional<RayTracingState> ray_tracing;
 	};
 
 	struct PipelineResourceGroup {
@@ -214,6 +247,8 @@ namespace fyuu_rhi::d3d12 {
 			std::size_t size;
 			std::size_t capacity;
 			bool uniform;
+			/// @brief Marks a storage buffer binding the shader writes.
+			bool writable = false;
 		};
 
 		std::uint32_t space = 0u;

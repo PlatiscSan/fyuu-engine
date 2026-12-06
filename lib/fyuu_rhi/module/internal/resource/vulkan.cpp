@@ -7,10 +7,9 @@ module;
 
 #include <cstdint>
 #endif // !defined(__cpp_lib_modules)
-#if !defined(__APPLE__) && defined(__clang__) && defined(_MSVC_STL_VERSION)
-#define FYUU_RHI_USE_VULKAN_HEADER
+#if !defined(__APPLE__) && defined(FYUU_RHI_USE_VULKAN_HEADER)
 #include <vulkan/vulkan_shared.hpp>
-#endif // !defined(__APPLE__) && defined(__clang__) && defined(_MSVC_STL_VERSION)
+#endif // !defined(__APPLE__) && defined(FYUU_RHI_USE_VULKAN_HEADER)
 
 #endif // !defined(__EMSCRIPTEN__)
 
@@ -43,20 +42,17 @@ namespace fyuu_rhi {
 			);
 		}
 
-		ResourceMapScope operator()(ResourceDataRange range, bool writable) const {
+		ResourceMapping operator()(ResourceDataRange range, bool writable) const {
 			auto data = resource->allocation.Map(
 				range.offset,
 				range.size,
 				writable
 			);
-			return ResourceMapScope(
+			return ResourceMapping{
 				&resource->allocation,
 				data,
-				range.offset,
-				range.size,
-				writable,
 				Unmap
-			);
+			};
 		}
 	};
 

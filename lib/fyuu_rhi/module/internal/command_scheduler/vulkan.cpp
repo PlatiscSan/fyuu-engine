@@ -37,8 +37,7 @@ module;
 #if defined(_WIN32)
 #include <Windows.h>
 #endif // defined(_WIN32)
-#if defined(__clang__) && defined(_MSVC_STL_VERSION)
-#define FYUU_RHI_USE_VULKAN_HEADER
+#if defined(FYUU_RHI_USE_VULKAN_HEADER)
 #include <vulkan/vulkan_shared.hpp>
 #endif
 #endif // !defined(__APPLE__)
@@ -51,6 +50,7 @@ module fyuu_rhi:vulkan_command_scheduler;
 #if defined(__cpp_lib_modules)
 import std;
 #endif // defined(__cpp_lib_modules)
+import :native_operations;
 import :memory_pressure;
 #if !defined(FYUU_RHI_USE_VULKAN_HEADER)
 import vulkan;
@@ -69,12 +69,31 @@ import :vulkan_data;
 import :vulkan_queue_allocator;
 import :vulkan_utility;
 
-extern "C" void ParallelFor(
-    std::size_t first,
-    std::size_t last,
-    void* function,
-    void (*invoke)(void*, std::size_t)
-);
+namespace fyuu_rhi::vulkan {
+	struct ResourceMetadata {
+		std::variant<std::size_t, ResourceTextureExtent> size_or_extent;
+		vk::Format format;
+		vk::ImageType image_type;
+		vk::SampleCountFlagBits samples;
+		bool acceleration_input = false;
+		bool acceleration_scratch = false;
+	};
+	struct PresentationWork {
+		std::size_t batch;
+		std::size_t source;
+		execution::PlatformHandle target;
+		std::uint32_t family;
+		vk::SharedSwapchainKHR swapchain;
+		vk::Image back_buffer;
+		/// Swapchain (surface) extent; the source is blit-scaled to it when different.
+		vk::Extent2D extent;
+		vk::SharedSemaphore image_available;
+		vk::SharedSemaphore present_ready;
+		vk::SharedFence retirement_fence;
+		std::uint32_t image_index;
+		bool swapchain_maintenance1_supported;
+	};
+} // namespace fyuu_rhi::vulkan
 
 namespace {
 
@@ -82,18 +101,6 @@ namespace {
 	using namespace fyuu_rhi::execution;
 	using namespace fyuu_rhi::vulkan;
 	using fyuu_rhi::vulkan::CommandQueueType;
-
-	template <class Function>
-	void ParallelFor(std::size_t first, std::size_t last, Function&& function) {
-		::ParallelFor(
-		    first,
-		    last,
-		    std::addressof(function),
-		    [](void* erased_function, std::size_t index) {
-			    (*static_cast<std::remove_reference_t<Function>*>(erased_function))(index);
-		    }
-		);
-	}
 
 	CommandQueueType NativeCapabilities(QueueType type) {
 		switch (type) {
@@ -218,26 +225,26 @@ namespace {
 	/** @brief Returns bytes per BC 4x4 block, or zero for an uncompressed format. */
 	std::uint32_t CompressedBlockBytes(vk::Format format) noexcept {
 		switch (format) {
-		case vk::Format::eBc1RgbUnormBlock:
-		case vk::Format::eBc1RgbSrgbBlock:
-		case vk::Format::eBc1RgbaUnormBlock:
-		case vk::Format::eBc1RgbaSrgbBlock:
-		case vk::Format::eBc4UnormBlock:
-		case vk::Format::eBc4SnormBlock:
-			return 8u;
-		case vk::Format::eBc2UnormBlock:
-		case vk::Format::eBc2SrgbBlock:
-		case vk::Format::eBc3UnormBlock:
-		case vk::Format::eBc3SrgbBlock:
-		case vk::Format::eBc5UnormBlock:
-		case vk::Format::eBc5SnormBlock:
-		case vk::Format::eBc6HUfloatBlock:
-		case vk::Format::eBc6HSfloatBlock:
-		case vk::Format::eBc7UnormBlock:
-		case vk::Format::eBc7SrgbBlock:
-			return 16u;
-		default:
-			return 0u;
+			case vk::Format::eBc1RgbUnormBlock:
+			case vk::Format::eBc1RgbSrgbBlock:
+			case vk::Format::eBc1RgbaUnormBlock:
+			case vk::Format::eBc1RgbaSrgbBlock:
+			case vk::Format::eBc4UnormBlock:
+			case vk::Format::eBc4SnormBlock:
+				return 8u;
+			case vk::Format::eBc2UnormBlock:
+			case vk::Format::eBc2SrgbBlock:
+			case vk::Format::eBc3UnormBlock:
+			case vk::Format::eBc3SrgbBlock:
+			case vk::Format::eBc5UnormBlock:
+			case vk::Format::eBc5SnormBlock:
+			case vk::Format::eBc6HUfloatBlock:
+			case vk::Format::eBc6HSfloatBlock:
+			case vk::Format::eBc7UnormBlock:
+			case vk::Format::eBc7SrgbBlock:
+				return 16u;
+			default:
+				return 0u;
 		}
 	}
 
@@ -264,6 +271,29 @@ namespace {
 	}
 
 	NativeAccess MapAccess(ResourceUsage usage, AccessMode mode) noexcept {
+		if (HasUsage(usage, ResourceUsage::AccelerationStructure)) {
+			return {
+			    vk::PipelineStageFlagBits2::eAllCommands,
+			    mode == AccessMode::Read ? vk::AccessFlagBits2::eAccelerationStructureReadKHR :
+			                               vk::AccessFlagBits2::eAccelerationStructureWriteKHR,
+			    vk::ImageLayout::eGeneral
+			};
+		}
+		if (HasUsage(usage, ResourceUsage::AccelerationStructureInput)) {
+			return {
+			    vk::PipelineStageFlagBits2::eAccelerationStructureBuildKHR,
+			    vk::AccessFlagBits2::eShaderRead,
+			    vk::ImageLayout::eGeneral
+			};
+		}
+		if (HasUsage(usage, ResourceUsage::AccelerationStructureScratch)) {
+			return {
+			    vk::PipelineStageFlagBits2::eAccelerationStructureBuildKHR,
+			    vk::AccessFlagBits2::eAccelerationStructureReadKHR |
+			        vk::AccessFlagBits2::eAccelerationStructureWriteKHR,
+			    vk::ImageLayout::eGeneral
+			};
+		}
 		if (HasUsage(usage, ResourceUsage::ColorAttachment)) {
 			return {
 			    vk::PipelineStageFlagBits2::eColorAttachmentOutput,
@@ -337,13 +367,6 @@ namespace {
 		}
 		return {stages, access, vk::ImageLayout::eGeneral};
 	}
-
-	struct ResourceMetadata {
-		std::variant<std::size_t, ResourceTextureExtent> size_or_extent;
-		vk::Format format;
-		vk::ImageType image_type;
-		vk::SampleCountFlagBits samples;
-	};
 
 	ResourceTextureExtent const& TextureExtent(ResourceMetadata const& metadata) {
 		return std::get<ResourceTextureExtent>(metadata.size_or_extent);
@@ -473,22 +496,6 @@ namespace {
 			);
 		}
 	}
-
-	struct PresentationWork {
-		std::size_t batch;
-		std::size_t source;
-		PlatformHandle target;
-		std::uint32_t family;
-		vk::SharedSwapchainKHR swapchain;
-		vk::Image back_buffer;
-		/// Swapchain (surface) extent; the source is blit-scaled to it when different.
-		vk::Extent2D extent;
-		vk::SharedSemaphore image_available;
-		vk::SharedSemaphore present_ready;
-		vk::SharedFence retirement_fence;
-		std::uint32_t image_index;
-		bool swapchain_maintenance1_supported;
-	};
 
 	vk::SharedSurfaceKHR CreateSurface(
 	    vk::SharedPhysicalDevice const& physical_device,
@@ -779,10 +786,10 @@ namespace {
 			if (UsesDefaultClear(value)) {
 				auto resolved = value;
 				ResolveAttachmentClears(
-					resolved,
-					[this](std::size_t index) -> fyuu_rhi::TextureClearValue const& {
-						return resources[index].get().default_clear_value;
-					}
+				    resolved,
+				    [this](std::size_t index) -> fyuu_rhi::TextureClearValue const& {
+					    return resources[index].get().default_clear_value;
+				    }
 				);
 				(*this)(resolved);
 				return;
@@ -1134,28 +1141,28 @@ namespace {
 				throw std::logic_error("Vulkan resource group requires a bound pipeline");
 			}
 			auto const& group = groups[value.group].get();
-			if (*group.layout != *pipeline->layout) {
+			if (*group.m_layout != *pipeline->layout) {
 				throw std::invalid_argument("Vulkan resource group pipeline layout mismatch");
 			}
-			if (group.space != value.space) {
+			if (group.m_space != value.space) {
 				throw std::invalid_argument("Vulkan resource group space mismatch");
 			}
 			if (!value.additional_buffer_offsets.empty() &&
-			    value.additional_buffer_offsets.size() != group.dynamic_buffers.size()) {
+			    value.additional_buffer_offsets.size() != group.m_dynamic_buffers.size()) {
 				throw std::invalid_argument(
 				    "Vulkan dynamic-offset count does not match the resource group"
 				);
 			}
 			std::vector<std::uint32_t> dynamic_offsets;
-			dynamic_offsets.reserve(group.dynamic_buffers.size());
+			dynamic_offsets.reserve(group.m_dynamic_buffers.size());
 			std::ranges::transform(
-			    std::views::iota(std::size_t{0u}, group.dynamic_buffers.size()),
+			    std::views::iota(std::size_t{0u}, group.m_dynamic_buffers.size()),
 			    std::back_inserter(dynamic_offsets),
 			    [&](std::size_t index) {
 				    auto offset = value.additional_buffer_offsets.empty() ?
 				        0u :
 				        value.additional_buffer_offsets[index];
-				    if (offset > group.dynamic_buffers[index].maximum_offset ||
+				    if (offset > group.m_dynamic_buffers[index].maximum_offset ||
 					    offset > (std::numeric_limits<std::uint32_t>::max)()) {
 					    throw std::out_of_range(
 					        "Vulkan dynamic buffer offset exceeds the bound buffer"
@@ -1168,7 +1175,7 @@ namespace {
 			    pipeline->bind_point,
 			    *pipeline->layout,
 			    value.space,
-			    group.set,
+			    group.m_set,
 			    dynamic_offsets,
 			    dispatcher
 			);
@@ -1244,6 +1251,12 @@ namespace {
 		}
 
 		void operator()(Draw const& value) {
+			if (pipeline && pipeline->bind_point != vk::PipelineBindPoint::eGraphics) {
+				throw std::invalid_argument("Draw requires a bound Vulkan graphics pipeline");
+			}
+			if (pipeline && pipeline->mesh_limits.total) {
+				throw std::invalid_argument("A mesh pipeline requires DrawMeshTasks");
+			}
 			commands.draw(
 			    value.vertex_count,
 			    value.instance_count,
@@ -1254,6 +1267,14 @@ namespace {
 		}
 
 		void operator()(DrawIndexed const& value) {
+			if (pipeline && pipeline->bind_point != vk::PipelineBindPoint::eGraphics) {
+				throw std::invalid_argument(
+				    "DrawIndexed requires a bound Vulkan graphics pipeline"
+				);
+			}
+			if (pipeline && pipeline->mesh_limits.total) {
+				throw std::invalid_argument("A mesh pipeline requires DrawMeshTasks");
+			}
 			commands.drawIndexed(
 			    value.index_count,
 			    value.instance_count,
@@ -1264,11 +1285,119 @@ namespace {
 			);
 		}
 
+		void operator()(DrawMeshTasks const& value) {
+			if (!pipeline || !pipeline->mesh_limits.total) {
+				throw std::invalid_argument("DrawMeshTasks requires a bound Vulkan mesh pipeline");
+			}
+			auto const xy = std::uint64_t{value.group_count_x} * value.group_count_y;
+			if (value.group_count_x > pipeline->mesh_limits.group_count[0] ||
+			    value.group_count_y > pipeline->mesh_limits.group_count[1] ||
+			    value.group_count_z > pipeline->mesh_limits.group_count[2] ||
+			    (value.group_count_z != 0u &&
+			     xy > pipeline->mesh_limits.total / value.group_count_z)) {
+				throw std::out_of_range("DrawMeshTasks exceeds the Vulkan workgroup limits");
+			}
+			commands.drawMeshTasksEXT(
+			    value.group_count_x,
+			    value.group_count_y,
+			    value.group_count_z,
+			    dispatcher
+			);
+		}
+
 		void operator()(Dispatch const& value) {
+			if (!pipeline || pipeline->bind_point != vk::PipelineBindPoint::eCompute) {
+				throw std::invalid_argument("Dispatch requires a bound Vulkan compute pipeline");
+			}
 			commands.dispatch(
 			    value.group_count_x,
 			    value.group_count_y,
 			    value.group_count_z,
+			    dispatcher
+			);
+		}
+
+		void operator()(BuildAccelerationStructure const& value) {
+			auto const& destination = resources[value.destination].get();
+			auto const& input = resources[value.input].get();
+			auto const& scratch = resources[value.scratch].get();
+			auto const* input_size =
+			    std::get_if<std::size_t>(&resource_metadata[value.input].size_or_extent);
+			auto const* scratch_size =
+			    std::get_if<std::size_t>(&resource_metadata[value.scratch].size_or_extent);
+			if (!destination.acceleration || !input_size || !scratch_size ||
+			    !resource_metadata[value.input].acceleration_input ||
+			    !resource_metadata[value.scratch].acceleration_scratch) {
+				throw std::invalid_argument(
+				    "Invalid Vulkan acceleration structure build resources"
+				);
+			}
+			auto const& acceleration = *destination.acceleration;
+			if (acceleration.type == vk::AccelerationStructureTypeKHR::eTopLevel ?
+			        vk::Buffer(input.allocation.GetBuffer()) !=
+			            acceleration.instance_input :
+			        *input_size < std::uint64_t{acceleration.count} * 36u) {
+				throw std::invalid_argument("Invalid Vulkan acceleration structure build input");
+			}
+			auto const input_address = device->getBufferAddress(
+			    vk::BufferDeviceAddressInfo{input.allocation.GetBuffer()},
+			    dispatcher
+			);
+			auto const scratch_address = device->getBufferAddress(
+			    vk::BufferDeviceAddressInfo{scratch.allocation.GetBuffer()},
+			    dispatcher
+			);
+			auto const alignment = acceleration.scratch_alignment;
+			auto const aligned_scratch =
+			    (scratch_address + alignment - 1u) &
+			    ~(static_cast<vk::DeviceAddress>(alignment) - 1u);
+			if (!input_address || !scratch_address ||
+			    aligned_scratch - scratch_address + acceleration.scratch_size >
+			        *scratch_size) {
+				throw std::invalid_argument(
+				    "Vulkan acceleration structure scratch is too small or not addressable"
+				);
+			}
+			auto geometry = vulkan::AccelerationGeometry(
+			    acceleration.type,
+			    input_address,
+			    acceleration.count
+			);
+			vk::AccelerationStructureBuildGeometryInfoKHR build{};
+			build.type = acceleration.type;
+			build.flags = vk::BuildAccelerationStructureFlagBitsKHR::ePreferFastTrace;
+			build.mode = vk::BuildAccelerationStructureModeKHR::eBuild;
+			build.dstAccelerationStructure = acceleration.structure.get();
+			build.geometryCount = 1u;
+			build.pGeometries = &geometry;
+			build.scratchData.deviceAddress = aligned_scratch;
+			vk::AccelerationStructureBuildRangeInfoKHR const range{acceleration.count};
+			auto const* range_pointer = &range;
+			commands.buildAccelerationStructuresKHR(1u, &build, &range_pointer, dispatcher);
+		}
+
+		void operator()(TraceRays const& value) {
+			if (!pipeline || pipeline->bind_point != vk::PipelineBindPoint::eRayTracingKHR) {
+				throw std::invalid_argument(
+				    "TraceRays requires a bound Vulkan ray tracing pipeline"
+				);
+			}
+			auto const& ray_tracing = *pipeline->ray_tracing;
+			auto const xy = std::uint64_t{value.width} * value.height;
+			if (value.width > ray_tracing.max_dispatch_size[0] ||
+			    value.height > ray_tracing.max_dispatch_size[1] ||
+			    value.depth > ray_tracing.max_dispatch_size[2] || value.depth == 0u ||
+			    xy > ray_tracing.max_dispatch_invocations / value.depth) {
+				throw std::out_of_range("TraceRays exceeds the Vulkan ray dispatch limits");
+			}
+			commands.traceRaysKHR(
+			    ray_tracing.raygen_table,
+			    ray_tracing.miss_table,
+			    ray_tracing.hit_table,
+			    ray_tracing.callable_table,
+			    value.width,
+			    value.height,
+			    value.depth,
 			    dispatcher
 			);
 		}
@@ -1308,10 +1437,11 @@ namespace {
 			}
 			/// @brief RHI row counts are storage rows (BC blocks); Vulkan pitches
 			/// are measured in texels. Zero retains Vulkan's tightly packed default.
-			auto row_length = static_cast<std::uint64_t>(layout.bytes_per_row / texel_size) * block_extent;
+			auto row_length =
+			    static_cast<std::uint64_t>(layout.bytes_per_row / texel_size) * block_extent;
 			auto image_height = static_cast<std::uint64_t>(layout.rows_per_image) * block_extent;
 			if (row_length > (std::numeric_limits<std::uint32_t>::max)() ||
-				image_height > (std::numeric_limits<std::uint32_t>::max)()) {
+			    image_height > (std::numeric_limits<std::uint32_t>::max)()) {
 				throw std::out_of_range("Vulkan texture copy pitch exceeds native limits");
 			}
 			if (block_bytes != 0u && layout.offset % block_bytes != 0u) {
@@ -1552,1783 +1682,1713 @@ namespace {
 
 } // namespace
 
-namespace fyuu_rhi::vulkan {
-	CompletionToken::ManagedCommandBuffer::~ManagedCommandBuffer() noexcept {
-		if (!owner || !impl) {
-			return;
-		}
-		try {
-			// A command buffer must not be reset while pending. CompletionToken may
-			// be destroyed without Poll(), so retirement performs the required wait.
-			if (auto timeline = std::get_if<TimelineCompletion>(&completion)) {
-				vk::Semaphore semaphore = *timeline->semaphore;
-				std::uint64_t value = timeline->value;
-				vk::SemaphoreWaitInfo wait_info(vk::SemaphoreWaitFlags{}, 1u, &semaphore, &value);
-				(void)context->device->waitSemaphores(
-				    wait_info,
-				    (std::numeric_limits<std::uint64_t>::max)(),
-				    *context->dispatcher
-				);
-			} else if (auto binary = std::get_if<vk::SharedFence>(&completion)) {
-				(void)context->device->waitForFences(
-				    **binary,
-				    true,
-				    (std::numeric_limits<std::uint64_t>::max)(),
-				    *context->dispatcher
-				);
-			}
-			(void)impl.reset(vk::CommandBufferResetFlags{}, *context->dispatcher);
-			// Give the buffer back to its own pool, then return that pool to the family's idle
-			// queue, so the next batch needing one can take it. The map is never erased from, so a
-			// plain lookup by family is enough and no address is held anywhere.
-			/// @brief Preserve the recurring graph's pools; pressure trims spare capacity.
-			auto limit = details::WorkingSetRetentionLimit(pool.retention_demand);
-			std::unique_lock<std::mutex> pools_lock(context->command_pools_mutex);
-			auto& idle = context->command_pools[family];
-			while (idle.size() > limit) {
-				idle.pop_back();
-			}
-			if (idle.size() < limit) {
-				pool.command_buffers.emplace_back(impl);
-				idle.emplace_back(std::move(pool));
-			}
-		} catch (...) {
-			// Device loss makes this command buffer unsafe to recycle.
-		}
-	}
-
-	CompletionToken::~CompletionToken() noexcept {
-		if (!owner) {
-			return;
-		}
-		try {
-			for (auto const& fence : presentation_fences) {
-				(void)context->device->waitForFences(
-				    *fence,
-				    true,
-				    (std::numeric_limits<std::uint64_t>::max)(),
-				    *context->dispatcher
-				);
-			}
-		} catch (...) {
-			// Destructors cannot report device loss; Poll exposes it when observed.
-		}
-	}
-
-	BinaryCompletionPointAllocator::ManagedBinaryCompletionPoint::
-	    ~ManagedBinaryCompletionPoint() noexcept {
-		if (!owner || !fence || !submitted) {
-			return;
-		}
-		try {
-			(void)owner->device->waitForFences(
-			    *fence,
-			    true,
-			    (std::numeric_limits<std::uint64_t>::max)(),
-			    *owner->dispatcher
-			);
-			if (!fence_published) {
-				owner->device->resetFences(*fence, *owner->dispatcher);
-			}
-			std::unique_lock<std::mutex> lock(owner->mutex);
-			auto fence_limit = fyuu_rhi::details::WorkingSetRetentionLimit(owner->fence_retention_demand);
-			auto semaphore_limit = fyuu_rhi::details::WorkingSetRetentionLimit(owner->semaphore_retention_demand);
-			/// Consumer completion proves that these binary semaphore waits have finished.
-			/// Trim only this idle inventory; outstanding completion points keep their objects.
-			while (owner->fences.size() > fence_limit) {
-				owner->fences.pop_back();
-			}
-			while (owner->semaphores.size() > semaphore_limit) {
-				owner->semaphores.pop_back();
-			}
-			if (!fence_published && owner->fences.size() < fence_limit) {
-				owner->fences.emplace_back(std::move(fence));
-			}
-			for (auto& semaphore : consumed_semaphores) {
-				if (owner->semaphores.size() >= semaphore_limit) {
-					break;
-				}
-				owner->semaphores.emplace_back(std::move(semaphore));
-			}
-		} catch (...) {
-			// Device loss or teardown makes the native objects unsafe to recycle.
-		}
-	}
-
-	BinaryCompletionPointAllocator::ManagedBinaryCompletionPoint BinaryCompletionPointAllocator::
-	    AllocateCompletionPoint(std::size_t consumed_semaphore_count) {
-		vk::SharedFence fence;
-		std::vector<vk::SharedSemaphore> consumed_semaphores;
-		consumed_semaphores.reserve(consumed_semaphore_count);
-		{
-			std::unique_lock<std::mutex> lock(mutex);
-			if (!fences.empty()) {
-				fence = std::move(fences.front());
-				fences.pop_front();
-			}
-			while (!semaphores.empty() && consumed_semaphores.size() < consumed_semaphore_count) {
-				consumed_semaphores.emplace_back(std::move(semaphores.front()));
-				semaphores.pop_front();
-			}
-		}
-		if (!fence) {
-			auto native_fence = device->createFence(vk::FenceCreateInfo{}, nullptr, *dispatcher);
-			fence = vk::SharedFence(native_fence, device, {nullptr, *dispatcher});
-		}
-		while (consumed_semaphores.size() < consumed_semaphore_count) {
-			auto native_semaphore =
-			    device->createSemaphore(vk::SemaphoreCreateInfo{}, nullptr, *dispatcher);
-			vk::SharedSemaphore semaphore(native_semaphore, device, {nullptr, *dispatcher});
-			consumed_semaphores.emplace_back(std::move(semaphore));
-		}
-		return ManagedBinaryCompletionPoint(
-		    shared_from_this(),
-		    fence,
-		    std::move(consumed_semaphores)
-		);
-	}
-
-} // namespace fyuu_rhi::vulkan
-
-namespace fyuu_rhi {
-	template <> struct CreateScheduler<vulkan::LogicalDevice> {
-		vulkan::LogicalDevice* logical_device;
-
-		execution::CommandScheduler operator()() const {
-			vulkan::CommandSchedulerContext context(
-			    logical_device->physical_device,
-			    logical_device->impl,
-			    logical_device->dispatcher,
-			    logical_device->queue_alloc
-			);
-			context.timeline_semaphore_supported = std::ranges::contains(logical_device->enabled_features,
-			    vk::StructureType::ePhysicalDeviceTimelineSemaphoreFeatures
-			);
-			context.synchronization2_supported = std::ranges::contains(logical_device->enabled_features,
-			    vk::StructureType::ePhysicalDeviceSynchronization2Features
-			);
-			context.dynamic_rendering_supported = std::ranges::contains(logical_device->enabled_features,
-			    vk::StructureType::ePhysicalDeviceDynamicRenderingFeatures
-			);
-			context.swapchain_maintenance1_enabled = std::ranges::contains(logical_device->enabled_features,
-				vk::StructureType::ePhysicalDeviceSwapchainMaintenance1FeaturesKHR
-			);
-			if (context.timeline_semaphore_supported) {
-				context.completion_points.emplace<vulkan::CommandSchedulerContext::TimelineMap>();
-			} else {
-				auto allocator = std::make_shared<vulkan::BinaryCompletionPointAllocator>();
-				allocator->device = logical_device->impl;
-				allocator->dispatcher = logical_device->dispatcher;
-				context.completion_points = std::move(allocator);
-			}
-			return execution::MakeCommandScheduler(std::move(context));
-		}
-	};
-} // namespace fyuu_rhi
-
 namespace fyuu_rhi::execution {
-	template <> struct ExecuteCommands<vulkan::CommandSchedulerContext> {
-		vulkan::CommandSchedulerContext* context;
-		std::shared_ptr<execution::CommandSchedulerContext> owner;
+	/** @brief Records and submits batches using already validated native bindings. */
+	struct VulkanCommandExecution {
+		using Metadata = vulkan::ResourceMetadata;
+		using Presentation = vulkan::PresentationWork;
+		struct OwnershipBatch {
+			std::size_t resource;
+			bool release;
+			ExecutionBatch plan{};
+		};
+		struct PreparedBatch {
+			/// Non-owning plan pointer remains valid for the duration of this call.
+			ExecutionBatch const* plan;
+			std::size_t command_buffer;
+			std::exception_ptr recording_error;
+			std::exception_ptr submission_error;
+			std::optional<TimelineCompletion> timeline;
+			std::optional<std::size_t> binary_completion;
+			std::vector<vk::Semaphore> waits;
+			std::vector<vk::Semaphore> signals;
+			std::vector<TimelineCompletion> external_waits;
+			std::vector<vk::SharedRenderPass> render_passes;
+			std::vector<vk::SharedFramebuffer> framebuffers;
+			std::vector<std::size_t> presentations;
+		};
 
-		CompletionToken operator()(
+		vulkan::CommandSchedulerContext* context;
+
+		void RecordOneBatch(
+		    std::size_t index,
+		    std::span<PreparedBatch> prepared,
+		    vulkan::CompletionToken& token,
 		    ExecutionPlan const& plan,
-		    std::span<PlatformHandle const> presentation_targets,
-		    std::span<Resource const> bound_resources,
-		    std::span<View const> bound_views,
-		    std::span<Sampler const> bound_samplers,
-		    std::span<Pipeline const> bound_pipelines,
-		    std::span<PipelineResourceGroup const> bound_resource_groups,
-		    StopTokenView stop_token
+		    std::deque<OwnershipBatch> const& ownership_batches,
+		    std::span<std::uint32_t const> resource_anchors,
+		    std::span<std::uint32_t const> resource_final_families,
+		    std::span<vulkan::QueueIdentifier const> queue_identifiers,
+		    std::span<std::reference_wrapper<vulkan::Resource> const> resources,
+		    std::span<Metadata const> resource_metadata,
+		    std::span<std::reference_wrapper<vulkan::View> const> views,
+		    std::span<std::reference_wrapper<vulkan::Pipeline> const> pipelines,
+		    std::span<std::reference_wrapper<vulkan::PipelineResourceGroup> const> resource_groups,
+		    std::vector<Presentation>& presentation_works,
+		    std::vector<bool> const& resource_had_anchor,
+		    StopTokenView stop_token,
+		    std::atomic_bool& cancelled
 		) const {
 			using namespace vulkan;
-			if (!context || !owner) {
-				throw std::invalid_argument("Vulkan scheduler is not initialized");
-			}
 			auto& scheduler = *context;
-			auto FindPresentation = [&](std::uint32_t family) -> PresentationContext* {
-				std::unique_lock<std::mutex> presentations_lock(scheduler.presentations_mutex);
-				auto found = scheduler.presentations.find(family);
-				if (found == scheduler.presentations.end()) {
-					return nullptr;
-				}
-				return &found->second;
-			};
-			std::vector<std::reference_wrapper<vulkan::Resource>> resources;
-			std::vector<ResourceMetadata> resource_metadata;
-			std::vector<std::reference_wrapper<vulkan::View>> views;
-			std::vector<std::reference_wrapper<vulkan::Sampler>> samplers;
-			std::vector<std::reference_wrapper<vulkan::Pipeline>> pipelines;
-			std::vector<std::reference_wrapper<vulkan::PipelineResourceGroup>> resource_groups;
-			resources.reserve(bound_resources.size());
-			resource_metadata.reserve(bound_resources.size());
-			views.reserve(bound_views.size());
-			samplers.reserve(bound_samplers.size());
-			pipelines.reserve(bound_pipelines.size());
-			resource_groups.reserve(bound_resource_groups.size());
-			std::ranges::transform(
-			    bound_resources,
-			    std::back_inserter(resources),
-			    [](fyuu_rhi::Resource const& resource) -> vulkan::Resource& {
-				    if (!resource.m_impl) {
-					    throw std::invalid_argument("A Vulkan execution resource is empty");
-				    }
-				    auto native = std::get_if<vulkan::Resource>(&resource.m_impl->native);
-				    if (!native) {
-					    throw std::invalid_argument("Vulkan execution received a foreign resource");
-				    }
-				    return *native;
-			    }
-			);
-			std::ranges::transform(
-			    bound_resources,
-			    std::back_inserter(resource_metadata),
-			    [](fyuu_rhi::Resource const& resource) {
-				    auto const& size_or_extent = resource.m_impl->size_or_extent;
-				    auto const& flags = resource.m_impl->flags;
-				    if (std::holds_alternative<ResourceTextureExtent>(size_or_extent)) {
-					    return ResourceMetadata{
-					        size_or_extent,
-					        vulkan::ResourceFormat(flags),
-					        vulkan::ImageType(flags),
-					        vulkan::SampleCount(flags)
-					    };
-				    }
-				    return ResourceMetadata{
-				        size_or_extent,
-				        vk::Format::eUndefined,
-				        vk::ImageType::e2D,
-				        vk::SampleCountFlagBits::e1
-				    };
-			    }
-			);
-			std::ranges::transform(
-			    bound_views,
-			    std::back_inserter(views),
-			    [](fyuu_rhi::View const& view) -> vulkan::View& {
-				    if (!view.m_impl) {
-					    throw std::invalid_argument("A Vulkan execution view is empty");
-				    }
-				    auto native = std::get_if<vulkan::View>(&view.m_impl->native);
-				    if (!native) {
-					    throw std::invalid_argument("Vulkan execution received a foreign view");
-				    }
-				    return *native;
-			    }
-			);
-			std::ranges::transform(
-			    bound_samplers,
-			    std::back_inserter(samplers),
-			    [](fyuu_rhi::Sampler const& sampler) -> vulkan::Sampler& {
-				    if (!sampler.m_impl) {
-					    throw std::invalid_argument("A Vulkan execution sampler is empty");
-				    }
-				    auto native = std::get_if<vulkan::Sampler>(&sampler.m_impl->native);
-				    if (!native) {
-					    throw std::invalid_argument("Vulkan execution received a foreign sampler");
-				    }
-				    return *native;
-			    }
-			);
-			std::ranges::transform(
-			    bound_pipelines,
-			    std::back_inserter(pipelines),
-			    [](fyuu_rhi::Pipeline const& pipeline) -> vulkan::Pipeline& {
-				    if (!pipeline.m_impl) {
-					    throw std::invalid_argument("A Vulkan execution pipeline is empty");
-				    }
-				    auto native = std::get_if<vulkan::Pipeline>(&pipeline.m_impl->native);
-				    if (!native) {
-					    throw std::invalid_argument("Vulkan execution received a foreign pipeline");
-				    }
-				    return *native;
-			    }
-			);
-			std::ranges::transform(
-			    bound_resource_groups,
-			    std::back_inserter(resource_groups),
-			    [](fyuu_rhi::PipelineResourceGroup const& group) -> vulkan::PipelineResourceGroup& {
-				    if (!group.m_impl) {
-					    throw std::invalid_argument("A Vulkan execution resource group is empty");
-				    }
-				    auto native = std::get_if<vulkan::PipelineResourceGroup>(&group.m_impl->native);
-				    if (!native) {
-					    throw std::invalid_argument(
-					        "Vulkan execution received a foreign resource group"
-					    );
-				    }
-				    return *native;
-			    }
-			);
-			(void)presentation_targets;
-			if (resources.size() != plan.bindings.resource_count ||
-			    views.size() != plan.bindings.view_count ||
-			    samplers.size() != plan.bindings.sampler_count ||
-			    pipelines.size() != plan.bindings.pipeline_count ||
-			    resource_groups.size() != plan.bindings.resource_group_count) {
-				throw std::invalid_argument("Vulkan execution binding count mismatch");
-			}
-			struct PresentationPreparation {
-				std::size_t batch;
-				Present command;
-				PlatformHandle target;
-				vk::SharedSurfaceKHR surface;
-				std::vector<std::uint32_t> supported_families;
-			};
-			std::vector<PresentationPreparation> presentation_preparations;
-			std::vector<std::vector<std::uint32_t>> allowed_families(plan.batches.size());
-			std::vector<PlatformHandle> active_presentation_targets;
-			// Phase 1a: validate all caller-owned data before observing stop. A malformed
-			// graph is a deterministic caller error and cancellation must not hide it.
-			std::vector<QueueRequest> requests;
-			requests.reserve(plan.batches.size());
-			for (std::size_t index = 0u; index < plan.batches.size(); ++index) {
-				auto const& batch = plan.batches[index];
-				if (batch.id != index) {
-					throw std::invalid_argument(
-					    "Vulkan execution batch IDs must match storage indices"
-					);
-				}
-				for (auto dependency : batch.dependencies) {
-					if (dependency >= index) {
-						throw std::invalid_argument(
-						    "Vulkan execution batches are not topologically ordered"
-						);
-					}
-				}
-				for (auto const& node : batch.nodes) {
-					if (node.queue != batch.queue) {
-						throw std::invalid_argument(
-						    "Vulkan execution node and batch queue types differ"
-						);
-					}
-					for (auto const& command : node.commands) {
-						if (std::holds_alternative<BeginRendering>(command) &&
-						    batch.queue != QueueType::Graphics) {
-							throw std::invalid_argument(
-							    "Vulkan BeginRendering requires a graphics queue"
-							);
-						}
-						auto present = std::get_if<Present>(&command);
-						if (!present) {
-							continue;
-						}
-						if (present->target >= presentation_targets.size() ||
-						    present->source >= resources.size()) {
-							throw std::invalid_argument("Vulkan presentation binding is invalid");
-						}
-						auto target = presentation_targets[present->target];
-						if (std::ranges::find(active_presentation_targets, target) !=
-						    active_presentation_targets.end()) {
-							throw std::invalid_argument(
-							    "Vulkan execution cannot present one target more than once"
-							);
-						}
-						active_presentation_targets.emplace_back(target);
-						vk::SharedSurfaceKHR surface;
-						std::optional<std::uint32_t> pinned_family;
-						{
-							std::unique_lock<std::mutex> presentations_lock(
-							    scheduler.presentations_mutex
-							);
-							for (auto& [family, presentation] : scheduler.presentations) {
-								std::unique_lock<std::mutex> presentation_lock(presentation.mutex);
-								if (presentation.cache.Contains(target)) {
-									pinned_family = family;
-									surface = presentation.cache.Get(target).surface;
-									break;
-								}
-							}
-						}
-						if (!surface) {
-							surface = CreateSurface(
-							    scheduler.physical_device,
-							    target,
-							    *scheduler.dispatcher
-							);
-						}
-						auto queue_families = scheduler.physical_device->getQueueFamilyProperties(
-						    *scheduler.dispatcher
-						);
-						std::vector<std::uint32_t> supported;
-						for (std::uint32_t family = 0u; family < queue_families.size(); ++family) {
-							if (scheduler.physical_device->getSurfaceSupportKHR(
-							        family,
-							        *surface,
-							        *scheduler.dispatcher
-							    )) {
-								supported.emplace_back(family);
-							}
-						}
-						if (supported.empty()) {
-							throw std::runtime_error(
-							    "No Vulkan queue family supports the presentation surface"
-							);
-						}
-						if (pinned_family) {
-							if (std::ranges::find(supported, *pinned_family) == supported.end()) {
-								throw std::runtime_error(
-								    "Cached Vulkan presentation family no longer supports its "
-									"surface"
-								);
-							}
-							supported.assign(1u, *pinned_family);
-						}
-						if (allowed_families[index].empty()) {
-							allowed_families[index] = supported;
-						} else {
-							std::erase_if(allowed_families[index], [&](std::uint32_t family) {
-								return std::ranges::find(supported, family) == supported.end();
-							});
-							if (allowed_families[index].empty()) {
-								throw std::runtime_error(
-								    "No Vulkan queue family supports every target in one "
-									"presentation batch"
-								);
-							}
-						}
-						presentation_preparations.emplace_back(
-						    index,
-						    *present,
-						    target,
-						    std::move(surface),
-						    std::move(supported)
-						);
-					}
-				}
-				requests.emplace_back(
-				    NativeCapabilities(batch.queue),
-				    0.5f,
-				    EstimateWork(batch),
-				    std::nullopt,
-				    allowed_families[index],
-				    batch.dependencies
-				);
-			}
 
-			vulkan::CompletionToken token(owner, context);
-			if (stop_token.stop_requested()) {
-				token.is_cancelled = true;
-				return MakeCompletionToken(std::move(token));
+			if (cancelled.load(std::memory_order_acquire) || stop_token.stop_requested()) {
+				cancelled.store(true, std::memory_order_release);
+				return;
 			}
-			// Concurrent graph execution with the same resource is outside the RHI
-			// contract, so resource ownership state needs no per-resource lock. Binary
-			// completion still has to retire before its synchronization objects can be
-			// replaced by this graph.
-			for (auto& resource : resources) {
-				if (auto binary = std::get_if<vk::SharedFence>(&resource.get().completion)) {
-					// Binary semaphores cannot be host-waited or safely shared across graphs.
-					// The producer fence closes the previous graph before this graph creates
-					// fresh per-edge binary semaphores.
-					(void)scheduler.device->waitForFences(
-					    **binary,
-					    true,
-					    (std::numeric_limits<std::uint64_t>::max)(),
-					    *scheduler.dispatcher
-					);
-				}
-			}
-			for (std::size_t resource = 0u; resource < plan.first_accesses.size(); ++resource) {
-				auto const& native = resources[resource].get();
-				if (native.owner_family == (std::numeric_limits<std::uint32_t>::max)()) {
-					continue;
-				}
-				for (auto const& access : plan.first_accesses[resource]) {
-					if (!requests[access.batch].preferred_family) {
-						requests[access.batch].preferred_family = native.owner_family;
-					}
-				}
-			}
-
-			// Phase 1b: QueueAllocator sees the complete graph and atomically selects all
-			// physical queues. Scheduler supplies affinity and work estimates but never
-			// selects a queue itself.
-			auto reservation =
-			    scheduler.queue_allocator.Reserve(scheduler.device, scheduler.dispatcher, requests);
-			std::vector<QueueIdentifier> queue_identifiers;
-			queue_identifiers.reserve(plan.batches.size());
-			for (std::size_t index = 0u; index < plan.batches.size(); ++index) {
-				queue_identifiers.emplace_back(reservation.GetQueue(index).GetIdentifier());
-			}
-			/// @brief Snapshot the previous owner for graph-entry transfers only.
-			std::vector<std::uint32_t> resource_anchors(
-			    resources.size(),
-			    (std::numeric_limits<std::uint32_t>::max)()
-			);
-			std::vector<bool> resource_had_anchor(resources.size(), false);
-			std::vector<std::uint32_t> resource_final_families(resources.size(), vk::QueueFamilyIgnored);
-			for (std::size_t resource = 0u; resource < resources.size(); ++resource) {
-				auto const& native = resources[resource].get();
-				if (native.owner_family != (std::numeric_limits<std::uint32_t>::max)()) {
-					resource_anchors[resource] = native.owner_family;
-					resource_had_anchor[resource] = true;
-				} else if (
-				    resource < plan.first_accesses.size() && !plan.first_accesses[resource].empty()
-				) {
-					resource_anchors[resource] =
-					    queue_identifiers[plan.first_accesses[resource].front().batch].family;
-				}
-			}
-
-			/**
-			 * @brief Reserve previous-owner releases and necessary multi-queue completion joins.
-			 * @note Prefix releases and suffix acquires use the same GENERAL layout and range
-			 * as their graph-side partners. An empty submission cannot transfer ownership.
-			 */
-			struct OwnershipBatch {
-				std::size_t resource;
-				bool release;
-				ExecutionBatch plan{};
-			};
-			std::deque<OwnershipBatch> ownership_batches;
-			std::vector<std::vector<std::uint32_t>> ownership_families;
-			ownership_families.reserve(resources.size() * 2u);
-			std::vector<QueueRequest> ownership_requests;
-			std::vector<std::vector<std::size_t>> dependencies;
-			std::ranges::transform(
-				plan.batches,
-				std::back_inserter(dependencies),
-				[](auto const& batch) { return batch.dependencies; }
-			);
-			std::vector<std::optional<std::size_t>> resource_returns(resources.size());
-			std::vector<std::size_t> prefixes;
-			std::vector<std::size_t> suffixes;
-			for (std::size_t resource = 0u; resource < resources.size(); ++resource) {
-				if (plan.first_accesses[resource].empty()) {
-					continue;
-				}
-				auto anchor = resource_anchors[resource];
-				auto AddOwnershipBatch = [&](
-					bool release,
-					std::uint32_t family,
-					std::vector<std::size_t> const& incoming
-				) {
-					auto index = dependencies.size();
-					dependencies.emplace_back(incoming);
-					ownership_batches.emplace_back(resource, release);
-					ownership_families.emplace_back(1u, family);
-					ownership_requests.emplace_back(
-						CommandQueueType::Copy,
-						0.5f,
-						std::uint64_t{1u},
-						family,
-						ownership_families.back(),
-						std::span<std::size_t const>{}
-					);
-					return index;
-				};
-				auto needs_release = resource_had_anchor[resource] && std::ranges::any_of(
-					plan.first_accesses[resource],
-					[&](auto const& access) {
-						return queue_identifiers[access.batch].family != anchor;
-					}
-				);
-				if (needs_release) {
-					auto prefix = AddOwnershipBatch(true, anchor, {});
-					prefixes.emplace_back(prefix);
-					for (auto const& access : plan.first_accesses[resource]) {
-						dependencies[access.batch].emplace_back(prefix);
-					}
-				}
-				std::vector<std::size_t> terminals;
-				std::ranges::transform(
-					plan.last_accesses[resource],
-					std::back_inserter(terminals),
-					[](auto const& access) { return access.batch; }
-				);
-				std::ranges::sort(terminals);
-				terminals.erase(std::ranges::unique(terminals).begin(), terminals.end());
-				/// @brief Keep the last access family; consolidate only terminal ranges owned by different families.
-				resource_final_families[resource] =
-					queue_identifiers[plan.last_accesses[resource].back().batch].family;
-				auto final_family = resource_final_families[resource];
-				auto needs_acquire = std::ranges::any_of(
-					terminals,
-					[&](auto batch) { return queue_identifiers[batch].family != final_family; }
-				);
-				auto needs_join = !terminals.empty() && std::ranges::any_of(
-					terminals,
-					[&](auto batch) { return queue_identifiers[batch] != queue_identifiers[terminals.front()]; }
-				);
-				if (needs_acquire || needs_join) {
-					auto suffix = AddOwnershipBatch(false, final_family, terminals);
-					suffixes.emplace_back(suffix);
-					resource_returns[resource] = suffix;
-				}
-			}
-			auto ownership_reservation = scheduler.queue_allocator.Reserve(
-				scheduler.device, scheduler.dispatcher, ownership_requests
-			);
-			auto GetQueue = [&](std::size_t index) -> ManagedQueue& {
-				return index < plan.batches.size() ?
-					reservation.GetQueue(index) :
-					ownership_reservation.GetQueue(index - plan.batches.size());
-			};
-			std::vector<std::size_t> submission_order = prefixes;
-			std::ranges::copy(
-				std::views::iota(std::size_t{0u}, plan.batches.size()),
-				std::back_inserter(submission_order)
-			);
-			std::ranges::copy(suffixes, std::back_inserter(submission_order));
-			for (std::size_t index = plan.batches.size(); index < dependencies.size(); ++index) {
-				queue_identifiers.emplace_back(GetQueue(index).GetIdentifier());
-			}
-
-			struct PreparedBatch {
-				/// Non-owning plan pointer remains valid for the duration of this call.
-				ExecutionBatch const* plan;
-				std::size_t command_buffer;
-				std::exception_ptr recording_error;
-				std::exception_ptr submission_error;
-				std::optional<TimelineCompletion> timeline;
-				std::optional<std::size_t> binary_completion;
-				std::vector<vk::Semaphore> waits;
-				std::vector<vk::Semaphore> signals;
-				std::vector<TimelineCompletion> external_waits;
-				std::vector<vk::SharedRenderPass> render_passes;
-				std::vector<vk::SharedFramebuffer> framebuffers;
-				std::vector<std::size_t> presentations;
-			};
-
-			std::vector<PreparedBatch> prepared;
-			prepared.reserve(dependencies.size());
-			token.command_buffers.reserve(dependencies.size());
-			for (std::size_t index = 0u; index < dependencies.size(); ++index) {
-				if (stop_token.stop_requested()) {
-					token.is_cancelled = true;
-					return MakeCompletionToken(std::move(token));
-				}
-				auto identifier = GetQueue(index).GetIdentifier();
-				vk::CommandBuffer commands;
-				CommandPoolContext pool;
-				{
-					std::unique_lock<std::mutex> pools_lock(scheduler.command_pools_mutex);
-					auto& idle_pools = scheduler.command_pools[identifier.family];
-					if (!idle_pools.empty()) {
-						// Take an idle pool out of the family's queue. A separate pool per batch is
-						// what lets the recording pass below run on several threads at once, since
-						// Vulkan only forbids two buffers from one pool being recorded together.
-						pool = std::move(idle_pools.front());
-						idle_pools.pop_front();
-					} else {
-						vk::CommandPoolCreateInfo info(
-						    vk::CommandPoolCreateFlagBits::eResetCommandBuffer,
-						    identifier.family
-						);
-						auto native_pool = scheduler.device->createCommandPool(
-						    info,
-						    nullptr,
-						    *scheduler.dispatcher
-						);
-						pool.impl = vk::SharedCommandPool(
-						    native_pool,
-						    scheduler.device,
-						    {nullptr, *scheduler.dispatcher}
-						);
-					}
-					if (!pool.command_buffers.empty()) {
-						commands = pool.command_buffers.front();
-						pool.command_buffers.pop_front();
-					} else {
-						vk::CommandBufferAllocateInfo allocate_info(
-						    *pool.impl,
-						    vk::CommandBufferLevel::ePrimary,
-						    1u
-						);
-						commands =
-						    scheduler.device
-						        ->allocateCommandBuffers(allocate_info, *scheduler.dispatcher)
-						        .front();
-					}
-				}
-				pool.retention_demand = std::ranges::count_if(
-					queue_identifiers,
-					[identifier](auto const& candidate) {
-						return candidate.family == identifier.family;
-					}
-				);
-				auto command_index = token.command_buffers.size();
-				token.command_buffers.emplace_back(
-				    owner,
-				    context,
-				    identifier.family,
-				    std::move(pool),
-				    commands
-				);
-				auto batch_plan = index < plan.batches.size() ?
-					&plan.batches[index] :
-					&ownership_batches[index - plan.batches.size()].plan;
-				prepared.emplace_back(batch_plan, command_index);
-			}
-			std::vector<PresentationWork> presentation_works;
-			presentation_works.reserve(presentation_preparations.size());
-			for (auto& preparation : presentation_preparations) {
-				auto family = queue_identifiers[preparation.batch].family;
-				if (std::ranges::find(preparation.supported_families, family) ==
-				    preparation.supported_families.end()) {
-					throw std::logic_error(
-					    "QueueAllocator violated Vulkan present-family restrictions"
-					);
-				}
-				// The presentations map is keyed by queue family, so this lock only guards
-				// the insertion of one PresentationContext; it is never held while a
-				// swapchain operation or a blocking WSI wait runs.
-				PresentationContext* presentation = nullptr;
-				{
-					std::unique_lock<std::mutex> presentations_lock(scheduler.presentations_mutex);
-					presentation = &scheduler.presentations.try_emplace(family).first->second;
-				}
-				auto const& source = resource_metadata[preparation.command.source];
-				// Waiting for a free frame slot and acquiring its image is the blocking part
-				// of this preparation. It is scoped to this one PresentationContext, so a
-				// window presenting another target never queues behind it.
-				vk::SharedSwapchainKHR acquired_swapchain;
-				vk::Image acquired_image;
-				vk::Extent2D acquired_extent{0u, 0u};
-				vk::SharedSemaphore image_available;
-				vk::SharedFence retirement_fence;
-				std::uint32_t acquired_image_index = 0u;
-				bool acquired_maintenance1_supported = false;
-				{
-					std::unique_lock<std::mutex> presentation_lock(presentation->mutex);
-					if (presentation->cache.Contains(preparation.target)) {
-						// oldSwapchain is valid only when the replacement uses the same surface.
-						// Reuse the cached surface instead of the equivalent transient surface
-						// created earlier for queue-family capability discovery.
-						preparation.surface = presentation->cache.Get(preparation.target).surface;
-					}
-					auto [requested_mode, fifo_latest_ready_supported] = SelectPresentMode(
-					    context,
-					    preparation.surface,
-					    preparation.command.vertical_sync
-					);
-					bool recreate = !presentation->cache.Contains(preparation.target);
-					PresentationContext::SwapChain const* previous = nullptr;
-					if (!recreate) {
-						auto& current = presentation->cache.Get(preparation.target);
-						previous = &current;
-						auto capabilities = scheduler.physical_device->getSurfaceCapabilitiesKHR(
-						    *preparation.surface,
-						    *scheduler.dispatcher
-						);
-						auto expected_extent = ResolveSwapchainExtent(capabilities, source);
-						recreate = current.out_of_date || current.present_family != family ||
-						    current.format != source.format ||
-						    current.extent.width != expected_extent.width ||
-						    current.extent.height != expected_extent.height ||
-						    current.buffer_count != preparation.command.buffer_count ||
-						    current.present_mode != requested_mode;
-					}
-					if (recreate) {
-						auto replacement = CreateSwapChain(
-						    context,
-						    preparation.surface,
-						    source,
-						    family,
-						    preparation.command.buffer_count,
-						    requested_mode,
-						    fifo_latest_ready_supported,
-						    previous
-						);
-						if (previous) {
-							if (previous->swapchain_maintenance1_supported) {
-								// Present fences are per-frame WSI retirement points. Waiting all slots
-								// makes replacement of the cached old swapchain safe without idling
-								// unrelated device queues.
-								for (auto const& synchronization : previous->synchronization) {
-									(void)scheduler.device->waitForFences(
-									    *synchronization.fence,
-									    true,
-									    (std::numeric_limits<std::uint64_t>::max)(),
-									    *scheduler.dispatcher
-									);
-								}
-							} else {
-								// Without maintenance1 no fence denotes actual presentation-engine
-								// completion. Configuration changes are rare, so device-idle is the
-								// conservative boundary before destroying the retired swapchain.
-								scheduler.device->waitIdle(*scheduler.dispatcher);
-							}
-						}
-						presentation->cache.Put(preparation.target, std::move(replacement));
-					}
-					PresentationContext::SwapChain* swapchain = nullptr;
-					PresentationContext::BackBufferSynchronization* synchronization = nullptr;
-					std::size_t synchronization_index = 0u;
-					std::optional<vk::ResultValue<std::uint32_t>> acquired;
-					while (!stop_token.stop_requested()) {
-						swapchain = &presentation->cache.Get(preparation.target);
-						synchronization_index = (swapchain->last_back_buffer_index + 1u) %
-						    swapchain->synchronization.size();
-						synchronization = &swapchain->synchronization[synchronization_index];
-						(void)scheduler.device->waitForFences(
-						    *synchronization->fence,
-						    true,
-						    (std::numeric_limits<std::uint64_t>::max)(),
-						    *scheduler.dispatcher
-						);
-						// Without maintenance1 this fence is passed to acquire and therefore must
-						// be unsignaled first. A maintenance1 fence belongs to Present and remains
-						// signaled until acquire succeeds, so OUT_OF_DATE cannot strand the slot.
-						if (!swapchain->swapchain_maintenance1_supported) {
-							scheduler.device->resetFences(
-							    *synchronization->fence,
-							    *scheduler.dispatcher
-							);
-						}
-						acquired = scheduler.device->acquireNextImageKHR(
-						    *swapchain->impl,
-						    (std::numeric_limits<std::uint64_t>::max)(),
-						    *synchronization->acquire_semaphore,
-						    swapchain->swapchain_maintenance1_supported ? nullptr :
-						                                                  *synchronization->fence,
-						    *scheduler.dispatcher
-						);
-						if (acquired->result != vk::Result::eErrorOutOfDateKHR) {
-							break;
-						}
-						auto replacement = CreateSwapChain(
-						    context,
-						    preparation.surface,
-						    source,
-						    family,
-						    preparation.command.buffer_count,
-						    requested_mode,
-						    fifo_latest_ready_supported,
-						    swapchain
-						);
-						if (swapchain->swapchain_maintenance1_supported) {
-							for (auto const& frame : swapchain->synchronization) {
-								(void)scheduler.device->waitForFences(
-								    *frame.fence,
-								    true,
-								    (std::numeric_limits<std::uint64_t>::max)(),
-								    *scheduler.dispatcher
-								);
-							}
-						} else {
-							scheduler.device->waitIdle(*scheduler.dispatcher);
-						}
-						presentation->cache.Put(preparation.target, std::move(replacement));
-					}
-					if (stop_token.stop_requested()) {
-						break;
-					}
-					if (acquired->result != vk::Result::eSuccess &&
-					    acquired->result != vk::Result::eSuboptimalKHR) {
-						throw vk::SystemError(
-						    acquired->result,
-						    "Vulkan acquireNextImageKHR failed"
-						);
-					}
-					if (swapchain->swapchain_maintenance1_supported) {
-						scheduler.device->resetFences(
-						    *synchronization->fence,
-						    *scheduler.dispatcher
-						);
-					} else {
-						// The fallback acquire fence proves that WSI finished signaling
-						// image_available. Reset it so the post-Present retirement submit can
-						// reuse the fence without allocating another synchronization object.
-						(void)scheduler.device->waitForFences(
-						    *synchronization->fence,
-						    true,
-						    (std::numeric_limits<std::uint64_t>::max)(),
-						    *scheduler.dispatcher
-						);
-						scheduler.device->resetFences(
-						    *synchronization->fence,
-						    *scheduler.dispatcher
-						);
-					}
-					// The frame slot state is committed while its context is still locked.
-					acquired_swapchain = swapchain->impl;
-					acquired_image = swapchain->back_buffers[acquired->value];
-					acquired_extent = swapchain->extent;
-					image_available = synchronization->acquire_semaphore;
-					retirement_fence = synchronization->fence;
-					acquired_image_index = acquired->value;
-					acquired_maintenance1_supported = swapchain->swapchain_maintenance1_supported;
-					swapchain->current_back_buffer_index = acquired->value;
-					swapchain->last_back_buffer_index = synchronization_index;
-					if (acquired->result == vk::Result::eSuboptimalKHR) {
-						swapchain->out_of_date = true;
-					}
-				}
-				// Publication only needs the values captured above, so it runs unlocked.
-				auto present_semaphore = scheduler.device->createSemaphore(
-				    vk::SemaphoreCreateInfo{},
-				    nullptr,
+			try {
+				// No lock here: every batch was leased its own command pool during the serial
+				// preparation pass, so batches recording concurrently never share a pool.
+				// Vulkan only forbids recording two buffers from the *same* pool at once.
+				auto const& managed = token.m_command_buffers[prepared[index].command_buffer];
+				auto commands = managed.m_impl;
+				commands.begin(
+				    vk::CommandBufferBeginInfo(vk::CommandBufferUsageFlagBits::eOneTimeSubmit),
 				    *scheduler.dispatcher
 				);
-				vk::SharedSemaphore present_ready(
-				    present_semaphore,
-				    scheduler.device,
-				    {nullptr, *scheduler.dispatcher}
-				);
-				auto work_index = presentation_works.size();
-				presentation_works.emplace_back(
-				    preparation.batch,
-				    preparation.command.source,
-				    preparation.target,
-				    family,
-				    acquired_swapchain,
-				    acquired_image,
-				    acquired_extent,
-				    image_available,
-				    std::move(present_ready),
-				    retirement_fence,
-				    acquired_image_index,
-				    acquired_maintenance1_supported
-				);
-				prepared[preparation.batch].presentations.emplace_back(work_index);
-				prepared[preparation.batch].waits.emplace_back(
-				    *presentation_works.back().image_available
-				);
-				prepared[preparation.batch].signals.emplace_back(
-				    *presentation_works.back().present_ready
-				);
-			}
-			// A retirement fence reset during acquire but never re-signaled would
-			// strand any earlier token still polling it. An empty submission signals
-			// it immediately once the device is idle, releasing those references.
-			auto ReleaseRetirementFence = [&](PresentationWork const& work) {
-				try {
-					auto& queue = GetQueue(work.batch);
-					std::unique_lock<std::mutex> queue_lock(queue.GetSubmissionMutex());
-					{
-						queue.GetNativeQueue()->submit(
-						    vk::SubmitInfo{},
-						    *work.retirement_fence,
+
+				if (index >= plan.batches.size()) {
+					auto const& handoff = ownership_batches[index - plan.batches.size()];
+					auto resource = handoff.resource;
+					auto anchor = handoff.release ? resource_anchors[resource] :
+					                                resource_final_families[resource];
+					auto const& accesses = handoff.release ? plan.first_accesses[resource] :
+					                                         plan.last_accesses[resource];
+					NativeAccess stable{
+					    vk::PipelineStageFlagBits2::eAllCommands,
+					    vk::AccessFlags2{},
+					    vk::ImageLayout::eGeneral
+					};
+					for (auto const& access : accesses) {
+						auto family = queue_identifiers[access.batch].family;
+						if (family == anchor) {
+							continue;
+						}
+						EmitBarrier(
+						    commands,
+						    resources[resource].get(),
+						    resource_metadata[resource],
+						    stable,
+						    stable,
+						    access.range,
+						    handoff.release ? anchor : family,
+						    handoff.release ? family : anchor,
+						    scheduler.synchronization2_supported,
 						    *scheduler.dispatcher
 						);
 					}
-				} catch (...) {
-					// Device loss completes outstanding tokens through the error channel.
-				}
-			};
-			auto DiscardAcquiredPresentations = [&]() {
-				if (!presentation_works.empty()) {
-					// Error/cancellation paths may overlap an earlier Present that still owns
-					// cache synchronization. Performance is irrelevant here; device-idle is
-					// the only portable destruction boundary without present-wait support.
-					scheduler.device->waitIdle(*scheduler.dispatcher);
-				}
-				for (auto const& work : presentation_works) {
-					ReleaseRetirementFence(work);
-					auto presentation = FindPresentation(work.family);
-					if (!presentation) {
-						continue;
-					}
-					std::unique_lock<std::mutex> presentation_lock(presentation->mutex);
-					presentation->cache.Erase(work.target);
-				}
-			};
-			if (stop_token.stop_requested()) {
-				DiscardAcquiredPresentations();
-				token.is_cancelled = true;
-				return MakeCompletionToken(std::move(token));
-			}
-			for (std::size_t resource = 0u; resource < plan.first_accesses.size(); ++resource) {
-				if (auto timeline =
-				        std::get_if<TimelineCompletion>(&resources[resource].get().completion)) {
-					for (auto const& access : plan.first_accesses[resource]) {
-						prepared[access.batch].external_waits.emplace_back(*timeline);
-					}
-				}
-			}
-
-			for (auto index : prefixes) {
-				auto resource = ownership_batches[index - plan.batches.size()].resource;
-				if (auto timeline = std::get_if<TimelineCompletion>(&resources[resource].get().completion)) {
-					prepared[index].external_waits.emplace_back(*timeline);
-				}
-			}
-
-			if (scheduler.timeline_semaphore_supported) {
-				// Reserve this graph's timeline values as one short transaction. Recording
-				// and submission do not hold the completion-point registry lock.
-				std::unique_lock<std::mutex> completion_points_lock(
-				    scheduler.completion_points_mutex
-				);
-				auto& timelines = std::get<vulkan::CommandSchedulerContext::TimelineMap>(
-				    scheduler.completion_points
-				);
-				for (auto index : submission_order) {
-					auto identifier = GetQueue(index).GetIdentifier();
-					auto [timeline, inserted] = timelines.try_emplace(identifier);
-					if (inserted) {
-						vk::SemaphoreTypeCreateInfo type_info(vk::SemaphoreType::eTimeline, 0u);
-						vk::SemaphoreCreateInfo info;
-						info.pNext = &type_info;
-						auto native =
-						    scheduler.device->createSemaphore(info, nullptr, *scheduler.dispatcher);
-						timeline->second.semaphore = vk::SharedSemaphore(
-						    native,
-						    scheduler.device,
-						    {nullptr, *scheduler.dispatcher}
-						);
-					}
-					++timeline->second.value;
-					prepared[index].timeline = timeline->second;
-				}
-			} else {
-				// A binary semaphore belongs to its consumer batch. The consumer fence is
-				// the first point proving the wait executed and therefore the only safe
-				// retirement point for the semaphore.
-				auto allocator = std::get<std::shared_ptr<BinaryCompletionPointAllocator>>(
-				    scheduler.completion_points
-				);
-				token.binary_completions.reserve(prepared.size() + plan.last_accesses.size());
-				for (std::size_t index = 0u; index < prepared.size(); ++index) {
-					auto destination = GetQueue(index).GetIdentifier();
-					auto incoming = std::ranges::count_if(
-					    dependencies[index],
-					    [&](std::size_t dependency) {
-						    return GetQueue(dependency).GetIdentifier() != destination;
-					    }
-					);
-					prepared[index].binary_completion = token.binary_completions.size();
-					token.binary_completions.emplace_back(
-					    allocator->AllocateCompletionPoint(incoming)
-					);
-				}
-				for (std::size_t index = 0u; index < prepared.size(); ++index) {
-					auto destination = GetQueue(index).GetIdentifier();
-					auto& completion = token.binary_completions[*prepared[index].binary_completion];
-					std::size_t semaphore_index = 0u;
-					for (auto dependency : dependencies[index]) {
-						if (GetQueue(dependency).GetIdentifier() == destination) {
-							continue;
-						}
-						auto semaphore = *completion.consumed_semaphores[semaphore_index++];
-						prepared[index].waits.emplace_back(semaphore);
-						prepared[dependency].signals.emplace_back(semaphore);
-					}
-				}
-			}
-
-			if (!scheduler.timeline_semaphore_supported) {
-				auto allocator = std::get<std::shared_ptr<BinaryCompletionPointAllocator>>(
-					scheduler.completion_points
-				);
-				std::size_t semaphore_demand = 0u;
-				std::ranges::for_each(token.binary_completions, [&](auto const& completion) {
-					semaphore_demand += completion.consumed_semaphores.size();
-				});
-				std::unique_lock lock(allocator->mutex);
-				allocator->fence_retention_demand = token.binary_completions.size();
-				allocator->semaphore_retention_demand = semaphore_demand;
-			}
-
-			// Phase 2: command buffers are independent after serial preparation. A
-			// recording exception is stored in its batch and returned as a vacuous token.
-			std::atomic_bool cancelled = false;
-			ParallelFor(std::size_t{0u}, prepared.size(), [&](std::size_t index) {
-				if (cancelled.load(std::memory_order_acquire) || stop_token.stop_requested()) {
-					cancelled.store(true, std::memory_order_release);
+					commands.end(*scheduler.dispatcher);
 					return;
 				}
-				try {
-					// No lock here: every batch was leased its own command pool during the serial
-					// preparation pass, so batches recording concurrently never share a pool.
-					// Vulkan only forbids recording two buffers from the *same* pool at once.
-					auto const& managed = token.command_buffers[prepared[index].command_buffer];
-					auto commands = managed.impl;
-					commands.begin(
-					    vk::CommandBufferBeginInfo(vk::CommandBufferUsageFlagBits::eOneTimeSubmit),
-					    *scheduler.dispatcher
-					);
-
-					if (index >= plan.batches.size()) {
-						auto const& handoff = ownership_batches[index - plan.batches.size()];
-						auto resource = handoff.resource;
-						auto anchor = handoff.release ?
-							resource_anchors[resource] : resource_final_families[resource];
-						auto const& accesses = handoff.release ?
-							plan.first_accesses[resource] : plan.last_accesses[resource];
-						NativeAccess stable{
-							vk::PipelineStageFlagBits2::eAllCommands,
-							vk::AccessFlags2{},
-							vk::ImageLayout::eGeneral
-						};
-						for (auto const& access : accesses) {
-							auto family = queue_identifiers[access.batch].family;
-							if (family == anchor) {
+				Recorder recorder{
+				    resources,
+				    resource_metadata,
+				    views,
+				    pipelines,
+				    resource_groups,
+				    commands,
+				    *scheduler.dispatcher,
+				    scheduler.device,
+				    scheduler.dynamic_rendering_supported,
+				    scheduler.synchronization2_supported,
+				    &prepared[index].render_passes,
+				    &prepared[index].framebuffers,
+				    &presentation_works,
+				    &prepared[index].presentations
+				};
+				for (auto const& node : prepared[index].plan->nodes) {
+					recorder.node = &node;
+					for (
+					    std::size_t resource = 0u; resource < plan.first_accesses.size(); ++resource
+					) {
+						for (auto const& access : plan.first_accesses[resource]) {
+							if (access.batch != index || access.node != node.id) {
 								continue;
 							}
-							EmitBarrier(
-								commands,
-								resources[resource].get(),
-								resource_metadata[resource],
-								stable,
-								stable,
-								access.range,
-								handoff.release ? anchor : family,
-								handoff.release ? family : anchor,
-								scheduler.synchronization2_supported,
-								*scheduler.dispatcher
-							);
-						}
-						commands.end(*scheduler.dispatcher);
-						return;
-					}
-					Recorder recorder{
-					    resources,
-					    resource_metadata,
-					    views,
-					    pipelines,
-					    resource_groups,
-					    commands,
-					    *scheduler.dispatcher,
-					    scheduler.device,
-					    scheduler.dynamic_rendering_supported,
-					    scheduler.synchronization2_supported,
-					    &prepared[index].render_passes,
-					    &prepared[index].framebuffers,
-					    &presentation_works,
-					    &prepared[index].presentations
-					};
-					for (auto const& node : prepared[index].plan->nodes) {
-						recorder.node = &node;
-						for (
-						    std::size_t resource = 0u; resource < plan.first_accesses.size();
-						    ++resource
-						) {
-							for (auto const& access : plan.first_accesses[resource]) {
-								if (access.batch != index || access.node != node.id) {
-									continue;
-								}
-								auto stable = NativeAccess{
-								    vk::PipelineStageFlagBits2::eTopOfPipe,
-								    vk::AccessFlags2{},
-								    vk::ImageLayout::eUndefined
-								};
-								if (resource_had_anchor[resource]) {
-									stable.layout = vk::ImageLayout::eGeneral;
-								}
-								auto anchor = resource_anchors[resource];
-								auto family = queue_identifiers[index].family;
-								if (resource_had_anchor[resource] &&
-								    anchor != (std::numeric_limits<std::uint32_t>::max)() &&
-								    anchor != family) {
-									/// @brief Pair with the previous owner's prefix release before changing layout.
-									EmitBarrier(
-									    commands,
-									    resources[resource].get(),
-									    resource_metadata[resource],
-									    stable,
-									    stable,
-									    access.range,
-									    anchor,
-									    family,
-									    scheduler.synchronization2_supported,
-									    *scheduler.dispatcher
-									);
-								}
+							auto stable = NativeAccess{
+							    vk::PipelineStageFlagBits2::eTopOfPipe,
+							    vk::AccessFlags2{},
+							    vk::ImageLayout::eUndefined
+							};
+							if (resource_had_anchor[resource]) {
+								stable.layout = vk::ImageLayout::eGeneral;
+							}
+							auto anchor = resource_anchors[resource];
+							auto family = queue_identifiers[index].family;
+							if (resource_had_anchor[resource] &&
+							    anchor != (std::numeric_limits<std::uint32_t>::max)() &&
+							    anchor != family) {
+								/// @brief Pair with the previous owner's prefix release before changing layout.
 								EmitBarrier(
 								    commands,
 								    resources[resource].get(),
 								    resource_metadata[resource],
 								    stable,
-								    MapAccess(access.usage, access.mode),
+								    stable,
 								    access.range,
-								    (std::numeric_limits<std::uint32_t>::max)(),
-								    (std::numeric_limits<std::uint32_t>::max)(),
+								    anchor,
+								    family,
 								    scheduler.synchronization2_supported,
 								    *scheduler.dispatcher
 								);
 							}
+							EmitBarrier(
+							    commands,
+							    resources[resource].get(),
+							    resource_metadata[resource],
+							    stable,
+							    MapAccess(access.usage, access.mode),
+							    access.range,
+							    (std::numeric_limits<std::uint32_t>::max)(),
+							    (std::numeric_limits<std::uint32_t>::max)(),
+							    scheduler.synchronization2_supported,
+							    *scheduler.dispatcher
+							);
 						}
-						for (auto const& barrier : prepared[index].plan->barriers) {
-							if (barrier.destination_node != node.id) {
-								continue;
-							}
-							auto source_family = queue_identifiers[barrier.source_batch].family;
-							auto destination_family =
-							    queue_identifiers[barrier.destination_batch].family;
+					}
+					for (auto const& barrier : prepared[index].plan->barriers) {
+						if (barrier.destination_node != node.id) {
+							continue;
+						}
+						auto source_family = queue_identifiers[barrier.source_batch].family;
+						auto destination_family =
+						    queue_identifiers[barrier.destination_batch].family;
+						EmitBarrier(
+						    commands,
+						    resources[barrier.resource].get(),
+						    resource_metadata[barrier.resource],
+						    MapAccess(barrier.source_usage, barrier.source_mode),
+						    MapAccess(barrier.destination_usage, barrier.destination_mode),
+						    barrier.destination_range,
+						    source_family == destination_family ?
+						        (std::numeric_limits<std::uint32_t>::max)() :
+						        source_family,
+						    source_family == destination_family ?
+						        (std::numeric_limits<std::uint32_t>::max)() :
+						        destination_family,
+						    scheduler.synchronization2_supported,
+						    *scheduler.dispatcher
+						);
+					}
+					for (auto const& command : node.commands) {
+						std::visit(recorder, command);
+					}
+					for (auto const& barrier : prepared[index].plan->release_barriers) {
+						if (barrier.source_node != node.id) {
+							continue;
+						}
+						auto source_family = queue_identifiers[barrier.source_batch].family;
+						auto destination_family =
+						    queue_identifiers[barrier.destination_batch].family;
+						if (source_family != destination_family) {
 							EmitBarrier(
 							    commands,
 							    resources[barrier.resource].get(),
 							    resource_metadata[barrier.resource],
 							    MapAccess(barrier.source_usage, barrier.source_mode),
 							    MapAccess(barrier.destination_usage, barrier.destination_mode),
-							    barrier.destination_range,
-							    source_family == destination_family ?
-							        (std::numeric_limits<std::uint32_t>::max)() :
-							        source_family,
-							    source_family == destination_family ?
-							        (std::numeric_limits<std::uint32_t>::max)() :
-							        destination_family,
+							    barrier.source_range,
+							    source_family,
+							    destination_family,
 							    scheduler.synchronization2_supported,
 							    *scheduler.dispatcher
 							);
 						}
-						for (auto const& command : node.commands) {
-							std::visit(recorder, command);
-						}
-						for (auto const& barrier : prepared[index].plan->release_barriers) {
-							if (barrier.source_node != node.id) {
+					}
+					for (
+					    std::size_t resource = 0u; resource < plan.last_accesses.size(); ++resource
+					) {
+						for (auto const& access : plan.last_accesses[resource]) {
+							if (access.batch != index || access.node != node.id) {
 								continue;
 							}
-							auto source_family = queue_identifiers[barrier.source_batch].family;
-							auto destination_family =
-							    queue_identifiers[barrier.destination_batch].family;
-							if (source_family != destination_family) {
-								EmitBarrier(
-								    commands,
-								    resources[barrier.resource].get(),
-								    resource_metadata[barrier.resource],
-								    MapAccess(barrier.source_usage, barrier.source_mode),
-								    MapAccess(barrier.destination_usage, barrier.destination_mode),
-								    barrier.source_range,
-								    source_family,
-								    destination_family,
-								    scheduler.synchronization2_supported,
-								    *scheduler.dispatcher
-								);
+							auto stable = NativeAccess{
+							    vk::PipelineStageFlagBits2::eBottomOfPipe,
+							    vk::AccessFlags2{},
+							    vk::ImageLayout::eUndefined
+							};
+							if (std::holds_alternative<ResourceTextureExtent>(
+							        resource_metadata[resource].size_or_extent
+							    )) {
+								stable.layout = vk::ImageLayout::eGeneral;
 							}
-						}
-						for (
-						    std::size_t resource = 0u; resource < plan.last_accesses.size();
-						    ++resource
-						) {
-							for (auto const& access : plan.last_accesses[resource]) {
-								if (access.batch != index || access.node != node.id) {
-									continue;
-								}
-								auto stable = NativeAccess{
-								    vk::PipelineStageFlagBits2::eBottomOfPipe,
-								    vk::AccessFlags2{},
-								    vk::ImageLayout::eUndefined
-								};
-								if (std::holds_alternative<ResourceTextureExtent>(
-								        resource_metadata[resource].size_or_extent
-								    )) {
-									stable.layout = vk::ImageLayout::eGeneral;
-								}
+							EmitBarrier(
+							    commands,
+							    resources[resource].get(),
+							    resource_metadata[resource],
+							    MapAccess(access.usage, access.mode),
+							    stable,
+							    access.range,
+							    (std::numeric_limits<std::uint32_t>::max)(),
+							    (std::numeric_limits<std::uint32_t>::max)(),
+							    scheduler.synchronization2_supported,
+							    *scheduler.dispatcher
+							);
+							auto anchor = resource_final_families[resource];
+							auto family = queue_identifiers[index].family;
+							if (anchor != (std::numeric_limits<std::uint32_t>::max)() &&
+							    anchor != family) {
 								EmitBarrier(
 								    commands,
 								    resources[resource].get(),
 								    resource_metadata[resource],
-								    MapAccess(access.usage, access.mode),
+								    stable,
 								    stable,
 								    access.range,
-								    (std::numeric_limits<std::uint32_t>::max)(),
-								    (std::numeric_limits<std::uint32_t>::max)(),
+								    family,
+								    anchor,
 								    scheduler.synchronization2_supported,
 								    *scheduler.dispatcher
 								);
-								auto anchor = resource_final_families[resource];
-								auto family = queue_identifiers[index].family;
-								if (anchor != (std::numeric_limits<std::uint32_t>::max)() &&
-								    anchor != family) {
-									EmitBarrier(
-									    commands,
-									    resources[resource].get(),
-									    resource_metadata[resource],
-									    stable,
-									    stable,
-									    access.range,
-									    family,
-									    anchor,
-									    scheduler.synchronization2_supported,
-									    *scheduler.dispatcher
-									);
-								}
 							}
 						}
 					}
-					commands.end(*scheduler.dispatcher);
-				} catch (...) {
-					prepared[index].recording_error = std::current_exception();
 				}
-			});
+				commands.end(*scheduler.dispatcher);
+			} catch (...) {
+				prepared[index].recording_error = std::current_exception();
+			}
+		}
+		void RecordBatches(
+		    std::span<PreparedBatch> prepared,
+		    vulkan::CompletionToken& token,
+		    ExecutionPlan const& plan,
+		    std::deque<OwnershipBatch> const& ownership_batches,
+		    std::span<std::uint32_t const> resource_anchors,
+		    std::span<std::uint32_t const> resource_final_families,
+		    std::span<vulkan::QueueIdentifier const> queue_identifiers,
+		    std::span<std::reference_wrapper<vulkan::Resource> const> resources,
+		    std::span<Metadata const> resource_metadata,
+		    std::span<std::reference_wrapper<vulkan::View> const> views,
+		    std::span<std::reference_wrapper<vulkan::Pipeline> const> pipelines,
+		    std::span<std::reference_wrapper<vulkan::PipelineResourceGroup> const> resource_groups,
+		    std::vector<Presentation>& presentation_works,
+		    std::vector<bool> const& resource_had_anchor,
+		    StopTokenView stop_token,
+		    std::atomic_bool& cancelled
+		) const;
 
-			for (auto const& batch : prepared) {
-				if (batch.recording_error) {
-					DiscardAcquiredPresentations();
-					token.exception = batch.recording_error;
-					return MakeCompletionToken(std::move(token));
-				}
-			}
-			if (cancelled.load(std::memory_order_acquire) || stop_token.stop_requested()) {
-				DiscardAcquiredPresentations();
-				token.is_cancelled = true;
-				return MakeCompletionToken(std::move(token));
-			}
-			for (auto& batch : prepared) {
-				for (auto& render_pass : batch.render_passes) {
-					token.render_passes.emplace_back(std::move(render_pass));
-				}
-				for (auto& framebuffer : batch.framebuffers) {
-					token.framebuffers.emplace_back(std::move(framebuffer));
-				}
-			}
+		void SubmitOneQueue(
+		    std::size_t queue_index,
+		    std::span<PreparedBatch> prepared,
+		    vulkan::CompletionToken& token,
+		    ExecutionPlan const& plan,
+		    std::span<std::vector<std::size_t> const> queue_batches,
+		    std::span<std::vector<std::size_t> const> dependencies,
+		    std::span<std::atomic<std::uint8_t>> submission_states,
+		    std::span<std::optional<vulkan::QueueWorkToken>> committed_work,
+		    vulkan::QueueReservationSession& reservation,
+		    vulkan::QueueReservationSession& ownership_reservation
+		) const {
+			using namespace vulkan;
+			auto& scheduler = *context;
+			auto GetQueue = [&](std::size_t index) -> ManagedQueue& {
+				return index < plan.batches.size() ?
+				    reservation.GetQueue(index) :
+				    ownership_reservation.GetQueue(index - plan.batches.size());
+			};
 
-			// Phase 3: group by physical QueueIdentifier rather than logical QueueType.
-			// QueueAllocator may assign two logical peers to different queue indices,
-			// while different logical roles may resolve to the same physical queue.
-			std::vector<std::vector<std::size_t>> queue_batches;
-			std::unordered_map<QueueIdentifier, std::size_t> queue_indices;
-			for (auto index : submission_order) {
-				auto identifier = GetQueue(index).GetIdentifier();
-				auto [queue, inserted] =
-				    queue_indices.try_emplace(identifier, queue_batches.size());
-				if (inserted) {
-					queue_batches.emplace_back();
-				}
-				queue_batches[queue->second].emplace_back(index);
+			auto const& batches = queue_batches[queue_index];
+			if (batches.empty()) {
+				return;
 			}
-			// A worker publishes submission success before a dependent worker constructs
-			// a GPU wait. Failed dependencies are cancelled transitively; this prevents
-			// waiting for a timeline value or binary semaphore that will never be signaled.
-			std::vector<std::atomic<std::uint8_t>> submission_states(prepared.size());
-			std::vector<std::optional<QueueWorkToken>> committed_work(prepared.size());
-			ParallelFor(std::size_t{0u}, queue_batches.size(), [&](std::size_t queue_index) {
-				auto const& batches = queue_batches[queue_index];
-				if (batches.empty()) {
+			auto& queue = GetQueue(batches.front());
+			// Vulkan requires external synchronization for host access to VkQueue.
+			// Holding the device-level mutex for this graph's complete queue stream
+			// also prevents another scheduler from interleaving inside its FIFO group.
+			std::unique_lock<std::mutex> queue_lock(queue.GetSubmissionMutex());
+
+			// One description per batch. Every batch keeps its own wait and signal
+			// semaphores, its own timeline values, and its own binary fence; only the
+			// vkQueueSubmit call is shared. std::deque, not std::vector: a SubmitInfo
+			// points at the member containers of its unit, so those addresses must
+			// survive later insertions.
+			struct BatchSubmit {
+				std::size_t batch = 0u;
+				std::vector<vk::Semaphore> waits;
+				std::vector<vk::PipelineStageFlags> wait_stages;
+				std::vector<vk::Semaphore> signals;
+				std::vector<std::uint64_t> wait_values;
+				std::vector<std::uint64_t> signal_values;
+				std::vector<vk::CommandBuffer> command_buffers;
+				vk::TimelineSemaphoreSubmitInfo timeline_info;
+				vk::SubmitInfo submit_info;
+				vk::Fence fence;
+				bool timeline = false;
+			};
+			std::deque<BatchSubmit> submits;
+			// Units carried by the next vkQueueSubmit. A batch owning a binary fence is
+			// never merged: vkQueueSubmit signals exactly one fence for all of its
+			// submit infos, so a shared fence would retire those batches too early.
+			std::vector<std::size_t> merged;
+
+			auto Publish = [&](BatchSubmit const& unit) {
+				auto index = unit.batch;
+				if (unit.timeline) {
+					token.m_command_buffers[prepared[index].command_buffer].m_completion =
+					    *prepared[index].timeline;
+				} else {
+					auto& completion = token.m_binary_completions[*prepared[index].binary_completion];
+					completion.m_submitted = true;
+					token.m_command_buffers[prepared[index].command_buffer].m_completion =
+					    completion.m_fence;
+				}
+				committed_work[index].emplace(
+				    index < plan.batches.size() ?
+				        reservation.Commit(index) :
+				        ownership_reservation.Commit(index - plan.batches.size())
+				);
+				submission_states[index].store(1u, std::memory_order_release);
+				submission_states[index].notify_all();
+			};
+			auto Fail = [&](std::size_t index, std::exception_ptr error) {
+				prepared[index].submission_error = std::move(error);
+				submission_states[index].store(2u, std::memory_order_release);
+				submission_states[index].notify_all();
+			};
+			// Issues every fence-less unit handed to merged as one vkQueueSubmit and
+			// publishes them individually once the call returned.
+			auto Flush = [&]() {
+				if (merged.empty()) {
 					return;
 				}
-				auto& queue = GetQueue(batches.front());
-				// Vulkan requires external synchronization for host access to VkQueue.
-				// Holding the device-level mutex for this graph's complete queue stream
-				// also prevents another scheduler from interleaving inside its FIFO group.
-				std::unique_lock<std::mutex> queue_lock(queue.GetSubmissionMutex());
+				std::vector<vk::SubmitInfo> infos;
+				infos.reserve(merged.size());
+				for (auto position : merged) {
+					infos.emplace_back(submits[position].submit_info);
+				}
+				std::size_t published = 0u;
+				try {
+					{
+						queue.GetNativeQueue()->submit(infos, vk::Fence{}, *scheduler.dispatcher);
+					}
+					for (; published < merged.size(); ++published) {
+						Publish(submits[merged[published]]);
+					}
+				} catch (...) {
+					auto error = std::current_exception();
+					for (auto position = published; position < merged.size(); ++position) {
+						Fail(submits[merged[position]].batch, error);
+					}
+				}
+				merged.clear();
+			};
 
-				// One description per batch. Every batch keeps its own wait and signal
-				// semaphores, its own timeline values, and its own binary fence; only the
-				// vkQueueSubmit call is shared. std::deque, not std::vector: a SubmitInfo
-				// points at the member containers of its unit, so those addresses must
-				// survive later insertions.
-				struct BatchSubmit {
-					std::size_t batch = 0u;
-					std::vector<vk::Semaphore> waits;
-					std::vector<vk::PipelineStageFlags> wait_stages;
-					std::vector<vk::Semaphore> signals;
-					std::vector<std::uint64_t> wait_values;
-					std::vector<std::uint64_t> signal_values;
-					std::vector<vk::CommandBuffer> command_buffers;
-					vk::TimelineSemaphoreSubmitInfo timeline_info;
-					vk::SubmitInfo submit_info;
-					vk::Fence fence;
-					bool timeline = false;
-				};
-				std::deque<BatchSubmit> submits;
-				// Units carried by the next vkQueueSubmit. A batch owning a binary fence is
-				// never merged: vkQueueSubmit signals exactly one fence for all of its
-				// submit infos, so a shared fence would retire those batches too early.
-				std::vector<std::size_t> merged;
-
-				auto Publish = [&](BatchSubmit const& unit) {
-					auto index = unit.batch;
-					if (unit.timeline) {
-						token.command_buffers[prepared[index].command_buffer].completion =
-						    *prepared[index].timeline;
-					} else {
-						auto& completion =
-						    token.binary_completions[*prepared[index].binary_completion];
-						completion.submitted = true;
-						token.command_buffers[prepared[index].command_buffer].completion =
-						    completion.fence;
-					}
-					committed_work[index].emplace(
-						index < plan.batches.size() ?
-							reservation.Commit(index) :
-							ownership_reservation.Commit(index - plan.batches.size())
-					);
-					submission_states[index].store(1u, std::memory_order_release);
-					submission_states[index].notify_all();
-				};
-				auto Fail = [&](std::size_t index, std::exception_ptr error) {
-					prepared[index].submission_error = std::move(error);
-					submission_states[index].store(2u, std::memory_order_release);
-					submission_states[index].notify_all();
-				};
-				// Issues every fence-less unit handed to merged as one vkQueueSubmit and
-				// publishes them individually once the call returned.
-				auto Flush = [&]() {
-					if (merged.empty()) {
-						return;
-					}
-					std::vector<vk::SubmitInfo> infos;
-					infos.reserve(merged.size());
-					for (auto position : merged) {
-						infos.emplace_back(submits[position].submit_info);
-					}
-					std::size_t published = 0u;
-					try {
-						{
-							queue.GetNativeQueue()->submit(infos, vk::Fence{}, *scheduler.dispatcher);
-						}
-						for (; published < merged.size(); ++published) {
-							Publish(submits[merged[published]]);
-						}
-					} catch (...) {
-						auto error = std::current_exception();
-						for (auto position = published; position < merged.size(); ++position) {
-							Fail(submits[merged[position]].batch, error);
+			for (auto index : batches) {
+				bool dependency_failed = false;
+				for (auto dependency : dependencies[index]) {
+					auto state = submission_states[dependency].load(std::memory_order_acquire);
+					if (state == 0u &&
+					    GetQueue(dependency).GetIdentifier() != queue.GetIdentifier()) {
+						// This queue's already prepared batches must reach the queue
+						// before this thread blocks: the producer may itself be waiting
+						// for one of them. Batches sharing this queue are covered by
+						// submission order inside the merged call.
+						Flush();
+						while (state == 0u) {
+							submission_states[dependency].wait(state, std::memory_order_acquire);
+							state = submission_states[dependency].load(std::memory_order_acquire);
 						}
 					}
-					merged.clear();
-				};
-
-				for (auto index : batches) {
-					bool dependency_failed = false;
-					for (auto dependency : dependencies[index]) {
-						auto state = submission_states[dependency].load(std::memory_order_acquire);
-						if (state == 0u &&
-						    GetQueue(dependency).GetIdentifier() !=
-						        queue.GetIdentifier()) {
-							// This queue's already prepared batches must reach the queue
-							// before this thread blocks: the producer may itself be waiting
-							// for one of them. Batches sharing this queue are covered by
-							// submission order inside the merged call.
-							Flush();
-							while (state == 0u) {
-								submission_states[dependency].wait(
-								    state,
-								    std::memory_order_acquire
-								);
-								state =
-								    submission_states[dependency].load(std::memory_order_acquire);
-							}
-						}
-						if (state == 2u) {
-							dependency_failed = true;
-							break;
-						}
-					}
-					if (dependency_failed) {
-						Fail(
-						    index,
-						    std::make_exception_ptr(
-						        std::runtime_error("Vulkan batch dependency was not submitted")
-						    )
-						);
-						continue;
-					}
-					try {
-						auto& unit = submits.emplace_back();
-						unit.batch = index;
-						unit.timeline = prepared[index].timeline.has_value();
-						unit.waits = prepared[index].waits;
-						unit.signals = prepared[index].signals;
-						if (unit.timeline) {
-							// Vulkan requires pWaitSemaphores, pWaitDstStageMask and
-							// pWaitTimelineSemaphoreValues to be index-parallel. The waits already
-							// collected above are binary semaphores and ignore their value, so seed
-							// one placeholder per binary wait *before* appending the timeline waits.
-							// Padding the tail instead would shift every timeline value onto a binary
-							// semaphore and leave the timeline semaphores waiting on value 0, which
-							// waits for nothing.
-							unit.wait_values.assign(unit.waits.size(), 0u);
-							for (auto const& external : prepared[index].external_waits) {
-								unit.waits.emplace_back(*external.semaphore);
-								unit.wait_values.emplace_back(external.value);
-							}
-							for (auto dependency : dependencies[index]) {
-								if (GetQueue(dependency).GetIdentifier() ==
-								    queue.GetIdentifier()) {
-									continue;
-								}
-								unit.waits.emplace_back(*prepared[dependency].timeline->semaphore);
-								unit.wait_values.emplace_back(prepared[dependency].timeline->value);
-							}
-							unit.signals.emplace_back(*prepared[index].timeline->semaphore);
-							unit.signal_values.resize(unit.signals.size(), 0u);
-							unit.signal_values.back() = prepared[index].timeline->value;
-							unit.timeline_info = vk::TimelineSemaphoreSubmitInfo(
-							    unit.wait_values,
-							    unit.signal_values
-							);
-						}
-						unit.wait_stages.assign(
-						    unit.waits.size(),
-						    vk::PipelineStageFlagBits::eAllCommands
-						);
-						unit.command_buffers.emplace_back(
-						    token.command_buffers[prepared[index].command_buffer].impl
-						);
-						unit.submit_info = vk::SubmitInfo(
-						    unit.waits,
-						    unit.wait_stages,
-						    unit.command_buffers,
-						    unit.signals
-						);
-						unit.submit_info.pNext = unit.timeline ? &unit.timeline_info : nullptr;
-						if (prepared[index].binary_completion) {
-							unit.fence =
-							    *token.binary_completions[*prepared[index].binary_completion].fence;
-						}
-						if (unit.fence) {
-							// A binary fence belongs to one submission unit only.
-							Flush();
-							{
-								queue.GetNativeQueue()->submit(
-								    unit.submit_info,
-								    unit.fence,
-								    *scheduler.dispatcher
-								);
-							}
-							Publish(unit);
-						} else {
-							merged.emplace_back(submits.size() - 1u);
-						}
-					} catch (...) {
-						Fail(index, std::current_exception());
-					}
-				}
-				Flush();
-			});
-
-			if (!scheduler.timeline_semaphore_supported) {
-				// A skipped consumer must still consume every semaphore whose producer
-				// submission succeeded. Otherwise those semaphores remain signaled and
-				// cannot be recycled or destroyed safely. Semaphores belonging to failed
-				// producers were never submitted and are removed without a GPU wait.
-				for (std::size_t index = 0u; index < prepared.size(); ++index) {
-					if (submission_states[index].load(std::memory_order_acquire) != 2u ||
-					    !prepared[index].binary_completion) {
-						continue;
-					}
-					auto& completion = token.binary_completions[*prepared[index].binary_completion];
-					std::vector<vk::SharedSemaphore> submitted_semaphores;
-					submitted_semaphores.reserve(completion.consumed_semaphores.size());
-					std::vector<vk::Semaphore> waits;
-					std::size_t semaphore_index = 0u;
-					auto destination = queue_identifiers[index];
-					for (auto dependency : dependencies[index]) {
-						if (queue_identifiers[dependency] == destination) {
-							continue;
-						}
-						if (submission_states[dependency].load(std::memory_order_acquire) == 1u) {
-							waits.emplace_back(*completion.consumed_semaphores[semaphore_index]);
-							submitted_semaphores.emplace_back(
-							    std::move(completion.consumed_semaphores[semaphore_index])
-							);
-						}
-						++semaphore_index;
-					}
-					completion.consumed_semaphores = std::move(submitted_semaphores);
-					if (waits.empty()) {
-						continue;
-					}
-					try {
-						auto& queue = GetQueue(index);
-						std::unique_lock<std::mutex> queue_lock(queue.GetSubmissionMutex());
-						std::vector<vk::PipelineStageFlags> stages(
-						    waits.size(),
-						    vk::PipelineStageFlagBits::eAllCommands
-						);
-						vk::SubmitInfo cleanup(waits, stages, {}, {});
-						{
-							queue.GetNativeQueue()->submit(
-							    cleanup,
-							    *completion.fence,
-							    *scheduler.dispatcher
-							);
-						}
-						completion.submitted = true;
-					} catch (...) {
-						if (!prepared[index].submission_error) {
-							prepared[index].submission_error = std::current_exception();
-						}
-					}
-				}
-			}
-
-			for (std::size_t index = 0u; index < prepared.size(); ++index) {
-				if (prepared[index].timeline &&
-				    submission_states[index].load(std::memory_order_acquire) == 1u) {
-					token.timeline_completions.emplace_back(*prepared[index].timeline);
-				}
-				if (committed_work[index]) {
-					token.work_tokens.emplace_back(std::move(*committed_work[index]));
-				}
-			}
-			for (auto const& batch : prepared) {
-				if (batch.submission_error) {
-					token.exception = batch.submission_error;
-					break;
-				}
-			}
-			if (!presentation_works.empty()) {
-				std::unordered_map<QueueIdentifier, std::vector<std::size_t>> present_groups;
-				auto has_abandoned_acquire =
-				    std::ranges::any_of(presentation_works, [&](PresentationWork const& work) {
-					    return submission_states[work.batch].load(std::memory_order_acquire) != 1u;
-				    });
-				if (has_abandoned_acquire) {
-					scheduler.device->waitIdle(*scheduler.dispatcher);
-				}
-				for (std::size_t index = 0u; index < presentation_works.size(); ++index) {
-					auto const& work = presentation_works[index];
-					if (submission_states[work.batch].load(std::memory_order_acquire) == 1u) {
-						present_groups[queue_identifiers[work.batch]].emplace_back(index);
-					} else {
-						// The acquire semaphore was never consumed by a queue submission. Remove
-						// the whole cache entry so neither the acquired image nor its frame-slot
-						// synchronization can be reused by a later execution. Signal the reset
-						// retirement fence first so earlier tokens polling it can complete.
-						ReleaseRetirementFence(work);
-						auto presentation = FindPresentation(work.family);
-						std::unique_lock<std::mutex> presentation_lock(presentation->mutex);
-						presentation->cache.Erase(work.target);
-					}
-				}
-				for (auto const& [identifier, work_indices] : present_groups) {
-					try {
-						auto& queue =
-						    GetQueue(presentation_works[work_indices.front()].batch);
-						std::unique_lock<std::mutex> queue_lock(queue.GetSubmissionMutex());
-						std::vector<vk::Semaphore> waits;
-						std::vector<vk::SwapchainKHR> swapchains;
-						std::vector<std::uint32_t> image_indices;
-						std::vector<vk::Fence> present_fences;
-						std::vector<vk::Result> results(work_indices.size());
-						waits.reserve(work_indices.size());
-						swapchains.reserve(work_indices.size());
-						image_indices.reserve(work_indices.size());
-						present_fences.reserve(work_indices.size());
-						auto use_present_fences = std::ranges::all_of(
-						    work_indices,
-						    [&presentation_works](std::size_t work_index) {
-							    return presentation_works[work_index]
-							        .swapchain_maintenance1_supported;
-						    }
-						);
-						for (auto work_index : work_indices) {
-							auto const& work = presentation_works[work_index];
-							waits.emplace_back(*work.present_ready);
-							swapchains.emplace_back(*work.swapchain);
-							image_indices.emplace_back(work.image_index);
-							if (use_present_fences) {
-								present_fences.emplace_back(*work.retirement_fence);
-							}
-						}
-						vk::PresentInfoKHR present_info(waits, swapchains, image_indices, results);
-						vk::SwapchainPresentFenceInfoKHR present_fence_info;
-						if (use_present_fences) {
-							// maintenance1 makes each fence track the corresponding swapchain's
-							// presentation completion. This is stronger than queue submission
-							// completion and is the exact lifetime boundary for the frame slot.
-							present_fence_info.swapchainCount =
-							    static_cast<std::uint32_t>(present_fences.size());
-							present_fence_info.pFences = present_fences.data();
-							present_info.pNext = &present_fence_info;
-						}
-						auto aggregate =
-						    queue.GetNativeQueue()->presentKHR(present_info, *scheduler.dispatcher);
-						for (
-						    std::size_t position = 0u; position < work_indices.size(); ++position
-						) {
-							auto& work = presentation_works[work_indices[position]];
-							auto result = results[position];
-							if (result == vk::Result::eErrorOutOfDateKHR ||
-							    aggregate == vk::Result::eErrorOutOfDateKHR) {
-								auto presentation = FindPresentation(work.family);
-								std::unique_lock<std::mutex> presentation_lock(presentation->mutex);
-								if (presentation->cache.Contains(work.target)) {
-									presentation->cache.Get(work.target).out_of_date = true;
-								}
-							} else if (
-							    result != vk::Result::eSuccess &&
-							    result != vk::Result::eSuboptimalKHR
-							) {
-								throw vk::SystemError(result, "Vulkan queue present failed");
-							}
-							if (!use_present_fences) {
-								// Without maintenance1 Vulkan exposes no Present fence. A following
-								// empty submission provides the best available queue-side retirement
-								// point for the transient present-ready semaphore and frame slot.
-								{
-									queue.GetNativeQueue()->submit(
-									    vk::SubmitInfo{},
-									    *work.retirement_fence,
-									    *scheduler.dispatcher
-									);
-								}
-							}
-							token.presentation_semaphores.emplace_back(work.present_ready);
-							token.presentation_fences.emplace_back(work.retirement_fence);
-						}
-					} catch (...) {
-						if (!token.exception) {
-							token.exception = std::current_exception();
-						}
-						// Present may have consumed only a prefix of the group. Drain the device
-						// before erasing every affected cache entry so no swapchain or WSI
-						// synchronization object is destroyed while still referenced.
-						scheduler.device->waitIdle(*scheduler.dispatcher);
-						for (auto work_index : work_indices) {
-							auto const& work = presentation_works[work_index];
-							// Unconsumed presents leave their retirement fence reset; signal it
-							// so earlier tokens polling the frame slot can still complete.
-							ReleaseRetirementFence(work);
-							auto presentation = FindPresentation(work.family);
-							if (presentation) {
-								std::unique_lock<std::mutex> presentation_lock(presentation->mutex);
-								presentation->cache.Erase(work.target);
-							}
-						}
+					if (state == 2u) {
+						dependency_failed = true;
 						break;
 					}
 				}
-			}
-			bool device_drained_after_error = false;
-			if (token.exception) {
-				// Partial submission can leave both binary semaphores and resources without
-				// a single publishable join point. Draining is an error-only recovery path:
-				// it retires native synchronization and permits a monostate resource
-				// completion for terminal work that did execute.
+				if (dependency_failed) {
+					Fail(
+					    index,
+					    std::make_exception_ptr(
+					        std::runtime_error("Vulkan batch dependency was not submitted")
+					    )
+					);
+					continue;
+				}
 				try {
-					scheduler.device->waitIdle(*scheduler.dispatcher);
-					device_drained_after_error = true;
+					auto& unit = submits.emplace_back();
+					unit.batch = index;
+					unit.timeline = prepared[index].timeline.has_value();
+					unit.waits = prepared[index].waits;
+					unit.signals = prepared[index].signals;
+					if (unit.timeline) {
+						// Vulkan requires pWaitSemaphores, pWaitDstStageMask and
+						// pWaitTimelineSemaphoreValues to be index-parallel. The waits already
+						// collected above are binary semaphores and ignore their value, so seed
+						// one placeholder per binary wait *before* appending the timeline waits.
+						// Padding the tail instead would shift every timeline value onto a binary
+						// semaphore and leave the timeline semaphores waiting on value 0, which
+						// waits for nothing.
+						unit.wait_values.assign(unit.waits.size(), 0u);
+						for (auto const& external : prepared[index].external_waits) {
+							unit.waits.emplace_back(*external.semaphore);
+							unit.wait_values.emplace_back(external.value);
+						}
+						for (auto dependency : dependencies[index]) {
+							if (GetQueue(dependency).GetIdentifier() == queue.GetIdentifier()) {
+								continue;
+							}
+							unit.waits.emplace_back(*prepared[dependency].timeline->semaphore);
+							unit.wait_values.emplace_back(prepared[dependency].timeline->value);
+						}
+						unit.signals.emplace_back(*prepared[index].timeline->semaphore);
+						unit.signal_values.resize(unit.signals.size(), 0u);
+						unit.signal_values.back() = prepared[index].timeline->value;
+						unit.timeline_info =
+						    vk::TimelineSemaphoreSubmitInfo(unit.wait_values, unit.signal_values);
+					}
+					unit.wait_stages.assign(
+					    unit.waits.size(),
+					    vk::PipelineStageFlagBits::eAllCommands
+					);
+					unit.command_buffers.emplace_back(
+					    token.m_command_buffers[prepared[index].command_buffer].m_impl
+					);
+					unit.submit_info = vk::SubmitInfo(
+					    unit.waits,
+					    unit.wait_stages,
+					    unit.command_buffers,
+					    unit.signals
+					);
+					unit.submit_info.pNext = unit.timeline ? &unit.timeline_info : nullptr;
+					if (prepared[index].binary_completion) {
+						unit.fence =
+						    *token.m_binary_completions[*prepared[index].binary_completion].m_fence;
+					}
+					if (unit.fence) {
+						// A binary fence belongs to one submission unit only.
+						Flush();
+						{
+							queue.GetNativeQueue()->submit(
+							    unit.submit_info,
+							    unit.fence,
+							    *scheduler.dispatcher
+							);
+						}
+						Publish(unit);
+					} else {
+						merged.emplace_back(submits.size() - 1u);
+					}
 				} catch (...) {
-					// Preserve the original phase-3 error. Device-lost makes further state
-					// recovery meaningless, while token-owned handles still retain lifetimes.
+					Fail(index, std::current_exception());
 				}
 			}
-			// Publish each resource whose complete terminal set was submitted, even if an
-			// unrelated batch failed. Skipping the entire transaction would leave CPU
-			// ownership/layout bookkeeping behind GPU work that really executed.
-			for (std::size_t resource = 0u; resource < plan.last_accesses.size(); ++resource) {
-				if (plan.last_accesses[resource].empty()) {
-					continue;
-				}
-				auto terminals_submitted = std::ranges::all_of(
-				    plan.last_accesses[resource],
-				    [&](ExecutionBoundaryAccess const& access) {
-					    return submission_states[access.batch].load(std::memory_order_acquire) ==
-					        1u;
-				    }
+			Flush();
+		}
+		void SubmitQueues(
+		    std::span<PreparedBatch> prepared,
+		    vulkan::CompletionToken& token,
+		    ExecutionPlan const& plan,
+		    std::span<std::vector<std::size_t> const> queue_batches,
+		    std::span<std::vector<std::size_t> const> dependencies,
+		    std::span<std::atomic<std::uint8_t>> submission_states,
+		    std::span<std::optional<vulkan::QueueWorkToken>> committed_work,
+		    vulkan::QueueReservationSession& reservation,
+		    vulkan::QueueReservationSession& ownership_reservation
+		) const;
+
+	};
+
+	/** @brief Validates objects and executes their complete vulkan command graph. */
+	CompletionToken ExecuteCommands(
+	    vulkan::CommandSchedulerContext* context, CommandExecutionBindings const& bindings
+	) {
+		auto const& plan = bindings.plan;
+		auto const presentation_targets = bindings.presentation_targets;
+		auto const bound_resources = bindings.resources;
+		auto const bound_views = bindings.views;
+		auto const bound_samplers = bindings.samplers;
+		auto const bound_pipelines = bindings.pipelines;
+		auto const bound_resource_groups = bindings.resource_groups;
+		auto const stop_token = bindings.stop_token;
+		auto const& owner = bindings.owner;
+		VulkanCommandExecution execution{context};
+		using PreparedBatch = VulkanCommandExecution::PreparedBatch;
+		using OwnershipBatch = VulkanCommandExecution::OwnershipBatch;
+		using Presentation = VulkanCommandExecution::Presentation;
+		using namespace vulkan;
+		if (!context || !owner) {
+			throw std::invalid_argument("Vulkan scheduler is not initialized");
+		}
+		auto& scheduler = *context;
+		auto FindPresentation = [&](std::uint32_t family) -> PresentationContext* {
+			std::unique_lock<std::mutex> presentations_lock(scheduler.presentations_mutex);
+			auto found = scheduler.presentations.find(family);
+			if (found == scheduler.presentations.end()) {
+				return nullptr;
+			}
+			return &found->second;
+		};
+		std::vector<std::reference_wrapper<vulkan::Resource>> resources;
+		std::vector<ResourceMetadata> resource_metadata;
+		std::vector<std::reference_wrapper<vulkan::View>> views;
+		std::vector<std::reference_wrapper<vulkan::Sampler>> samplers;
+		std::vector<std::reference_wrapper<vulkan::Pipeline>> pipelines;
+		std::vector<std::reference_wrapper<vulkan::PipelineResourceGroup>> resource_groups;
+		resources.reserve(bound_resources.size());
+		resource_metadata.reserve(bound_resources.size());
+		views.reserve(bound_views.size());
+		samplers.reserve(bound_samplers.size());
+		pipelines.reserve(bound_pipelines.size());
+		resource_groups.reserve(bound_resource_groups.size());
+		std::ranges::transform(
+		    bound_resources,
+		    std::back_inserter(resources),
+		    [](fyuu_rhi::Resource const& resource) -> vulkan::Resource& {
+			    if (!resource.m_impl) {
+				    throw std::invalid_argument("A Vulkan execution resource is empty");
+			    }
+			    auto native = std::get_if<vulkan::Resource>(&resource.m_impl->native);
+			    if (!native) {
+				    throw std::invalid_argument("Vulkan execution received a foreign resource");
+			    }
+			    return *native;
+		    }
+		);
+		std::ranges::transform(
+		    bound_resources,
+		    std::back_inserter(resource_metadata),
+		    [](fyuu_rhi::Resource const& resource) {
+			    auto const& size_or_extent = resource.m_impl->size_or_extent;
+			    auto const& flags = resource.m_impl->flags;
+			    if (std::holds_alternative<ResourceTextureExtent>(size_or_extent)) {
+				    return ResourceMetadata{
+				        size_or_extent,
+				        vulkan::ResourceFormat(flags),
+				        vulkan::ImageType(flags),
+				        vulkan::SampleCount(flags)
+				    };
+			    }
+			    return ResourceMetadata{
+			        size_or_extent,
+			        vk::Format::eUndefined,
+			        vk::ImageType::e2D,
+			        vk::SampleCountFlagBits::e1,
+			        flags.Contains(ResourceFlagBits::AccelerationStructureInput),
+			        flags.Contains(ResourceFlagBits::AccelerationStructureScratch)
+			    };
+		    }
+		);
+		std::ranges::transform(
+		    bound_views,
+		    std::back_inserter(views),
+		    [](fyuu_rhi::View const& view) -> vulkan::View& {
+			    if (!view.m_impl) {
+				    throw std::invalid_argument("A Vulkan execution view is empty");
+			    }
+			    auto native = std::get_if<vulkan::View>(&view.m_impl->native);
+			    if (!native) {
+				    throw std::invalid_argument("Vulkan execution received a foreign view");
+			    }
+			    return *native;
+		    }
+		);
+		std::ranges::transform(
+		    bound_samplers,
+		    std::back_inserter(samplers),
+		    [](fyuu_rhi::Sampler const& sampler) -> vulkan::Sampler& {
+			    if (!sampler.m_impl) {
+				    throw std::invalid_argument("A Vulkan execution sampler is empty");
+			    }
+			    auto native = std::get_if<vulkan::Sampler>(&sampler.m_impl->native);
+			    if (!native) {
+				    throw std::invalid_argument("Vulkan execution received a foreign sampler");
+			    }
+			    return *native;
+		    }
+		);
+		std::ranges::transform(
+		    bound_pipelines,
+		    std::back_inserter(pipelines),
+		    [](fyuu_rhi::Pipeline const& pipeline) -> vulkan::Pipeline& {
+			    if (!pipeline.m_impl) {
+				    throw std::invalid_argument("A Vulkan execution pipeline is empty");
+			    }
+			    auto native = std::get_if<vulkan::Pipeline>(&pipeline.m_impl->native);
+			    if (!native) {
+				    throw std::invalid_argument("Vulkan execution received a foreign pipeline");
+			    }
+			    return *native;
+		    }
+		);
+		std::ranges::transform(
+		    bound_resource_groups,
+		    std::back_inserter(resource_groups),
+		    [](fyuu_rhi::PipelineResourceGroup const& group) -> vulkan::PipelineResourceGroup& {
+			    if (!group.m_impl) {
+				    throw std::invalid_argument("A Vulkan execution resource group is empty");
+			    }
+			    auto native = std::get_if<vulkan::PipelineResourceGroup>(&group.m_impl->native);
+			    if (!native) {
+				    throw std::invalid_argument(
+				        "Vulkan execution received a foreign resource group"
+				    );
+			    }
+			    return *native;
+		    }
+		);
+		(void)presentation_targets;
+		if (resources.size() != plan.bindings.resource_count ||
+		    views.size() != plan.bindings.view_count ||
+		    samplers.size() != plan.bindings.sampler_count ||
+		    pipelines.size() != plan.bindings.pipeline_count ||
+		    resource_groups.size() != plan.bindings.resource_group_count) {
+			throw std::invalid_argument("Vulkan execution binding count mismatch");
+		}
+		struct PresentationPreparation {
+			std::size_t batch;
+			Present command;
+			PlatformHandle target;
+			vk::SharedSurfaceKHR surface;
+			std::vector<std::uint32_t> supported_families;
+		};
+		std::vector<PresentationPreparation> presentation_preparations;
+		std::vector<std::vector<std::uint32_t>> allowed_families(plan.batches.size());
+		std::vector<PlatformHandle> active_presentation_targets;
+		/// Phase 1a: validate all caller-owned data before observing stop. A malformed
+		/// graph is a deterministic caller error and cancellation must not hide it.
+		std::vector<QueueRequest> requests;
+		requests.reserve(plan.batches.size());
+		for (std::size_t index = 0u; index < plan.batches.size(); ++index) {
+			auto const& batch = plan.batches[index];
+			if (batch.id != index) {
+				throw std::invalid_argument(
+				    "Vulkan execution batch IDs must match storage indices"
 				);
-				if (!terminals_submitted) {
-					continue;
-				}
-				auto const& last = plan.last_accesses[resource].back();
-				auto completion_batch = resource_returns[resource].value_or(last.batch);
-				if (submission_states[completion_batch].load(std::memory_order_acquire) != 1u) {
-					continue;
-				}
-				auto& native = resources[resource].get();
-				/// @brief Publish the actual terminal owner after any required consolidation completes.
-				native.owner_family = resource_final_families[resource];
-				if (device_drained_after_error) {
-					native.completion = std::monostate{};
-				} else if (prepared[completion_batch].timeline) {
-					native.completion = *prepared[completion_batch].timeline;
-				} else {
-					token.binary_completions[*prepared[completion_batch].binary_completion].fence_published = true;
-					native.completion =
-					    token.binary_completions[*prepared[completion_batch].binary_completion]
-					        .fence;
+			}
+			for (auto dependency : batch.dependencies) {
+				if (dependency >= index) {
+					throw std::invalid_argument(
+					    "Vulkan execution batches are not topologically ordered"
+					);
 				}
 			}
+			for (auto const& node : batch.nodes) {
+				if (node.queue != batch.queue) {
+					throw std::invalid_argument(
+					    "Vulkan execution node and batch queue types differ"
+					);
+				}
+				for (auto const& command : node.commands) {
+					if (std::holds_alternative<BeginRendering>(command) &&
+					    batch.queue != QueueType::Graphics) {
+						throw std::invalid_argument(
+						    "Vulkan BeginRendering requires a graphics queue"
+						);
+					}
+					auto present = std::get_if<Present>(&command);
+					if (!present) {
+						continue;
+					}
+					if (present->target >= presentation_targets.size() ||
+					    present->source >= resources.size()) {
+						throw std::invalid_argument("Vulkan presentation binding is invalid");
+					}
+					auto target = presentation_targets[present->target];
+					if (std::ranges::find(active_presentation_targets, target) !=
+					    active_presentation_targets.end()) {
+						throw std::invalid_argument(
+						    "Vulkan execution cannot present one target more than once"
+						);
+					}
+					active_presentation_targets.emplace_back(target);
+					vk::SharedSurfaceKHR surface;
+					std::optional<std::uint32_t> pinned_family;
+					{
+						std::unique_lock<std::mutex> presentations_lock(
+						    scheduler.presentations_mutex
+						);
+						for (auto& [family, presentation] : scheduler.presentations) {
+							std::unique_lock<std::mutex> presentation_lock(presentation.mutex);
+							if (presentation.cache.Contains(target)) {
+								pinned_family = family;
+								surface = presentation.cache.Get(target).surface;
+								break;
+							}
+						}
+					}
+					if (!surface) {
+						surface = CreateSurface(
+						    scheduler.physical_device,
+						    target,
+						    *scheduler.dispatcher
+						);
+					}
+					auto queue_families = scheduler.physical_device->getQueueFamilyProperties(
+					    *scheduler.dispatcher
+					);
+					std::vector<std::uint32_t> supported;
+					for (std::uint32_t family = 0u; family < queue_families.size(); ++family) {
+						if (scheduler.physical_device->getSurfaceSupportKHR(
+						        family,
+						        *surface,
+						        *scheduler.dispatcher
+						    )) {
+							supported.emplace_back(family);
+						}
+					}
+					if (supported.empty()) {
+						throw std::runtime_error(
+						    "No Vulkan queue family supports the presentation surface"
+						);
+					}
+					if (pinned_family) {
+						if (std::ranges::find(supported, *pinned_family) == supported.end()) {
+							throw std::runtime_error(
+							    "Cached Vulkan presentation family no longer supports its "
+							    "surface"
+							);
+						}
+						supported.assign(1u, *pinned_family);
+					}
+					if (allowed_families[index].empty()) {
+						allowed_families[index] = supported;
+					} else {
+						std::erase_if(allowed_families[index], [&](std::uint32_t family) {
+							return std::ranges::find(supported, family) == supported.end();
+						});
+						if (allowed_families[index].empty()) {
+							throw std::runtime_error(
+							    "No Vulkan queue family supports every target in one "
+							    "presentation batch"
+							);
+						}
+					}
+					presentation_preparations.emplace_back(
+					    index,
+					    *present,
+					    target,
+					    std::move(surface),
+					    std::move(supported)
+					);
+				}
+			}
+			requests.emplace_back(
+			    NativeCapabilities(batch.queue),
+			    0.5f,
+			    EstimateWork(batch),
+			    std::nullopt,
+			    allowed_families[index],
+			    batch.dependencies
+			);
+		}
+
+		vulkan::CompletionToken token(owner, context);
+		if (stop_token.stop_requested()) {
+			token.m_is_cancelled = true;
 			return MakeCompletionToken(std::move(token));
 		}
-	};
+		/// Concurrent graph execution with the same resource is outside the RHI
+		/// contract, so resource ownership state needs no per-resource lock. Binary
+		/// completion still has to retire before its synchronization objects can be
+		/// replaced by this graph.
+		for (auto& resource : resources) {
+			if (auto binary = std::get_if<vk::SharedFence>(&resource.get().completion)) {
+				/// Binary semaphores cannot be host-waited or safely shared across graphs.
+				/// The producer fence closes the previous graph before this graph creates
+				/// fresh per-edge binary semaphores.
+				(void)scheduler.device->waitForFences(
+				    **binary,
+				    true,
+				    (std::numeric_limits<std::uint64_t>::max)(),
+				    *scheduler.dispatcher
+				);
+			}
+		}
+		for (std::size_t resource = 0u; resource < plan.first_accesses.size(); ++resource) {
+			auto const& native = resources[resource].get();
+			if (native.owner_family == (std::numeric_limits<std::uint32_t>::max)()) {
+				continue;
+			}
+			for (auto const& access : plan.first_accesses[resource]) {
+				if (!requests[access.batch].preferred_family) {
+					requests[access.batch].preferred_family = native.owner_family;
+				}
+			}
+		}
+
+		/// Phase 1b: QueueAllocator sees the complete graph and atomically selects all
+		/// physical queues. Scheduler supplies affinity and work estimates but never
+		/// selects a queue itself.
+		auto reservation =
+		    scheduler.queue_allocator.Reserve(scheduler.device, scheduler.dispatcher, requests);
+		std::vector<QueueIdentifier> queue_identifiers;
+		queue_identifiers.reserve(plan.batches.size());
+		for (std::size_t index = 0u; index < plan.batches.size(); ++index) {
+			queue_identifiers.emplace_back(reservation.GetQueue(index).GetIdentifier());
+		}
+		/// @brief Snapshot the previous owner for graph-entry transfers only.
+		std::vector<std::uint32_t> resource_anchors(
+		    resources.size(),
+		    (std::numeric_limits<std::uint32_t>::max)()
+		);
+		std::vector<bool> resource_had_anchor(resources.size(), false);
+		std::vector<std::uint32_t> resource_final_families(
+		    resources.size(),
+		    vk::QueueFamilyIgnored
+		);
+		for (std::size_t resource = 0u; resource < resources.size(); ++resource) {
+			auto const& native = resources[resource].get();
+			if (native.owner_family != (std::numeric_limits<std::uint32_t>::max)()) {
+				resource_anchors[resource] = native.owner_family;
+				resource_had_anchor[resource] = true;
+			} else if (
+			    resource < plan.first_accesses.size() && !plan.first_accesses[resource].empty()
+			) {
+				resource_anchors[resource] =
+				    queue_identifiers[plan.first_accesses[resource].front().batch].family;
+			}
+		}
+
+		/**
+		 * @brief Reserve previous-owner releases and necessary multi-queue completion joins.
+		 * @note Prefix releases and suffix acquires use the same GENERAL layout and range
+		 * as their graph-side partners. An empty submission cannot transfer ownership.
+		 */
+
+		std::deque<OwnershipBatch> ownership_batches;
+		std::vector<std::vector<std::uint32_t>> ownership_families;
+		ownership_families.reserve(resources.size() * 2u);
+		std::vector<QueueRequest> ownership_requests;
+		std::vector<std::vector<std::size_t>> dependencies;
+		std::ranges::transform(
+		    plan.batches,
+		    std::back_inserter(dependencies),
+		    [](auto const& batch) {
+			    return batch.dependencies;
+		    }
+		);
+		std::vector<std::optional<std::size_t>> resource_returns(resources.size());
+		std::vector<std::size_t> prefixes;
+		std::vector<std::size_t> suffixes;
+		for (std::size_t resource = 0u; resource < resources.size(); ++resource) {
+			if (plan.first_accesses[resource].empty()) {
+				continue;
+			}
+			auto anchor = resource_anchors[resource];
+			auto AddOwnershipBatch = [&](bool release,
+			                             std::uint32_t family,
+			                             std::vector<std::size_t> const& incoming) {
+				auto index = dependencies.size();
+				dependencies.emplace_back(incoming);
+				ownership_batches.emplace_back(resource, release);
+				ownership_families.emplace_back(1u, family);
+				ownership_requests.emplace_back(
+				    CommandQueueType::Copy,
+				    0.5f,
+				    std::uint64_t{1u},
+				    family,
+				    ownership_families.back(),
+				    std::span<std::size_t const>{}
+				);
+				return index;
+			};
+			auto needs_release = resource_had_anchor[resource] &&
+			    std::ranges::any_of(plan.first_accesses[resource], [&](auto const& access) {
+				                     return queue_identifiers[access.batch].family != anchor;
+			                     });
+			if (needs_release) {
+				auto prefix = AddOwnershipBatch(true, anchor, {});
+				prefixes.emplace_back(prefix);
+				for (auto const& access : plan.first_accesses[resource]) {
+					dependencies[access.batch].emplace_back(prefix);
+				}
+			}
+			std::vector<std::size_t> terminals;
+			std::ranges::transform(
+			    plan.last_accesses[resource],
+			    std::back_inserter(terminals),
+			    [](auto const& access) {
+				    return access.batch;
+			    }
+			);
+			std::ranges::sort(terminals);
+			terminals.erase(std::ranges::unique(terminals).begin(), terminals.end());
+			/// @brief Keep the last access family; consolidate only terminal ranges owned by different families.
+			resource_final_families[resource] =
+			    queue_identifiers[plan.last_accesses[resource].back().batch].family;
+			auto final_family = resource_final_families[resource];
+			auto needs_acquire = std::ranges::any_of(terminals, [&](auto batch) {
+				return queue_identifiers[batch].family != final_family;
+			});
+			auto needs_join =
+			    !terminals.empty() && std::ranges::any_of(terminals, [&](auto batch) {
+				    return queue_identifiers[batch] != queue_identifiers[terminals.front()];
+			    });
+			if (needs_acquire || needs_join) {
+				auto suffix = AddOwnershipBatch(false, final_family, terminals);
+				suffixes.emplace_back(suffix);
+				resource_returns[resource] = suffix;
+			}
+		}
+		auto ownership_reservation = scheduler.queue_allocator.Reserve(
+		    scheduler.device,
+		    scheduler.dispatcher,
+		    ownership_requests
+		);
+		auto GetQueue = [&](std::size_t index) -> ManagedQueue& {
+			return index < plan.batches.size() ?
+			    reservation.GetQueue(index) :
+			    ownership_reservation.GetQueue(index - plan.batches.size());
+		};
+		std::vector<std::size_t> submission_order = prefixes;
+		std::ranges::copy(
+		    std::views::iota(std::size_t{0u}, plan.batches.size()),
+		    std::back_inserter(submission_order)
+		);
+		std::ranges::copy(suffixes, std::back_inserter(submission_order));
+		for (std::size_t index = plan.batches.size(); index < dependencies.size(); ++index) {
+			queue_identifiers.emplace_back(GetQueue(index).GetIdentifier());
+		}
+
+		std::vector<PreparedBatch> prepared;
+		prepared.reserve(dependencies.size());
+		token.m_command_buffers.reserve(dependencies.size());
+		for (std::size_t index = 0u; index < dependencies.size(); ++index) {
+			if (stop_token.stop_requested()) {
+				token.m_is_cancelled = true;
+				return MakeCompletionToken(std::move(token));
+			}
+			auto identifier = GetQueue(index).GetIdentifier();
+			vk::CommandBuffer commands;
+			CommandPoolContext pool;
+			{
+				std::unique_lock<std::mutex> pools_lock(scheduler.command_pools_mutex);
+				auto& idle_pools = scheduler.command_pools[identifier.family];
+				if (!idle_pools.empty()) {
+					/// Take an idle pool out of the family's queue. A separate pool per batch is
+					/// what lets the recording pass below run on several threads at once, since
+					/// Vulkan only forbids two buffers from one pool being recorded together.
+					pool = std::move(idle_pools.front());
+					idle_pools.pop_front();
+				} else {
+					vk::CommandPoolCreateInfo info(
+					    vk::CommandPoolCreateFlagBits::eResetCommandBuffer,
+					    identifier.family
+					);
+					auto native_pool = scheduler.device->createCommandPool(
+					    info,
+					    nullptr,
+					    *scheduler.dispatcher
+					);
+					pool.impl = vk::SharedCommandPool(
+					    native_pool,
+					    scheduler.device,
+					    {nullptr, *scheduler.dispatcher}
+					);
+				}
+				if (!pool.command_buffers.empty()) {
+					commands = pool.command_buffers.front();
+					pool.command_buffers.pop_front();
+				} else {
+					vk::CommandBufferAllocateInfo allocate_info(
+					    *pool.impl,
+					    vk::CommandBufferLevel::ePrimary,
+					    1u
+					);
+					commands =
+					    scheduler.device
+					        ->allocateCommandBuffers(allocate_info, *scheduler.dispatcher)
+					        .front();
+				}
+			}
+			pool.retention_demand =
+			    std::ranges::count_if(queue_identifiers, [identifier](auto const& candidate) {
+				    return candidate.family == identifier.family;
+			    });
+			auto command_index = token.m_command_buffers.size();
+			token.m_command_buffers.emplace_back(
+			    owner,
+			    context,
+			    identifier.family,
+			    std::move(pool),
+			    commands
+			);
+			auto batch_plan = index < plan.batches.size() ?
+			    &plan.batches[index] :
+			    &ownership_batches[index - plan.batches.size()].plan;
+			prepared.emplace_back(batch_plan, command_index);
+		}
+		std::vector<PresentationWork> presentation_works;
+		presentation_works.reserve(presentation_preparations.size());
+		for (auto& preparation : presentation_preparations) {
+			auto family = queue_identifiers[preparation.batch].family;
+			if (std::ranges::find(preparation.supported_families, family) ==
+			    preparation.supported_families.end()) {
+				throw std::logic_error(
+				    "QueueAllocator violated Vulkan present-family restrictions"
+				);
+			}
+			/// The presentations map is keyed by queue family, so this lock only guards
+			/// the insertion of one PresentationContext; it is never held while a
+			/// swapchain operation or a blocking WSI wait runs.
+			PresentationContext* presentation = nullptr;
+			{
+				std::unique_lock<std::mutex> presentations_lock(scheduler.presentations_mutex);
+				presentation = &scheduler.presentations.try_emplace(family).first->second;
+			}
+			auto const& source = resource_metadata[preparation.command.source];
+			/// Waiting for a free frame slot and acquiring its image is the blocking part
+			/// of this preparation. It is scoped to this one PresentationContext, so a
+			/// window presenting another target never queues behind it.
+			vk::SharedSwapchainKHR acquired_swapchain;
+			vk::Image acquired_image;
+			vk::Extent2D acquired_extent{0u, 0u};
+			vk::SharedSemaphore image_available;
+			vk::SharedFence retirement_fence;
+			std::uint32_t acquired_image_index = 0u;
+			bool acquired_maintenance1_supported = false;
+			{
+				std::unique_lock<std::mutex> presentation_lock(presentation->mutex);
+				if (presentation->cache.Contains(preparation.target)) {
+					/// oldSwapchain is valid only when the replacement uses the same surface.
+					/// Reuse the cached surface instead of the equivalent transient surface
+					/// created earlier for queue-family capability discovery.
+					preparation.surface = presentation->cache.Get(preparation.target).surface;
+				}
+				auto [requested_mode, fifo_latest_ready_supported] = SelectPresentMode(
+				    context,
+				    preparation.surface,
+				    preparation.command.vertical_sync
+				);
+				bool recreate = !presentation->cache.Contains(preparation.target);
+				PresentationContext::SwapChain const* previous = nullptr;
+				if (!recreate) {
+					auto& current = presentation->cache.Get(preparation.target);
+					previous = &current;
+					auto capabilities = scheduler.physical_device->getSurfaceCapabilitiesKHR(
+					    *preparation.surface,
+					    *scheduler.dispatcher
+					);
+					auto expected_extent = ResolveSwapchainExtent(capabilities, source);
+					recreate = current.out_of_date || current.present_family != family ||
+					    current.format != source.format ||
+					    current.extent.width != expected_extent.width ||
+					    current.extent.height != expected_extent.height ||
+					    current.buffer_count != preparation.command.buffer_count ||
+					    current.present_mode != requested_mode;
+				}
+				if (recreate) {
+					auto replacement = CreateSwapChain(
+					    context,
+					    preparation.surface,
+					    source,
+					    family,
+					    preparation.command.buffer_count,
+					    requested_mode,
+					    fifo_latest_ready_supported,
+					    previous
+					);
+					if (previous) {
+						if (previous->swapchain_maintenance1_supported) {
+							/// Present fences are per-frame WSI retirement points. Waiting all slots
+							/// makes replacement of the cached old swapchain safe without idling
+							/// unrelated device queues.
+							for (auto const& synchronization : previous->synchronization) {
+								(void)scheduler.device->waitForFences(
+								    *synchronization.fence,
+								    true,
+								    (std::numeric_limits<std::uint64_t>::max)(),
+								    *scheduler.dispatcher
+								);
+							}
+						} else {
+							/// Without maintenance1 no fence denotes actual presentation-engine
+							/// completion. Configuration changes are rare, so device-idle is the
+							/// conservative boundary before destroying the retired swapchain.
+							scheduler.device->waitIdle(*scheduler.dispatcher);
+						}
+					}
+					presentation->cache.Put(preparation.target, std::move(replacement));
+				}
+				PresentationContext::SwapChain* swapchain = nullptr;
+				PresentationContext::BackBufferSynchronization* synchronization = nullptr;
+				std::size_t synchronization_index = 0u;
+				std::optional<vk::ResultValue<std::uint32_t>> acquired;
+				while (!stop_token.stop_requested()) {
+					swapchain = &presentation->cache.Get(preparation.target);
+					synchronization_index = (swapchain->last_back_buffer_index + 1u) %
+					    swapchain->synchronization.size();
+					synchronization = &swapchain->synchronization[synchronization_index];
+					(void)scheduler.device->waitForFences(
+					    *synchronization->fence,
+					    true,
+					    (std::numeric_limits<std::uint64_t>::max)(),
+					    *scheduler.dispatcher
+					);
+					/// Without maintenance1 this fence is passed to acquire and therefore must
+					/// be unsignaled first. A maintenance1 fence belongs to Present and remains
+					/// signaled until acquire succeeds, so OUT_OF_DATE cannot strand the slot.
+					if (!swapchain->swapchain_maintenance1_supported) {
+						scheduler.device->resetFences(
+						    *synchronization->fence,
+						    *scheduler.dispatcher
+						);
+					}
+					acquired = scheduler.device->acquireNextImageKHR(
+					    *swapchain->impl,
+					    (std::numeric_limits<std::uint64_t>::max)(),
+					    *synchronization->acquire_semaphore,
+					    swapchain->swapchain_maintenance1_supported ? nullptr :
+					                                                  *synchronization->fence,
+					    *scheduler.dispatcher
+					);
+					if (acquired->result != vk::Result::eErrorOutOfDateKHR) {
+						break;
+					}
+					auto replacement = CreateSwapChain(
+					    context,
+					    preparation.surface,
+					    source,
+					    family,
+					    preparation.command.buffer_count,
+					    requested_mode,
+					    fifo_latest_ready_supported,
+					    swapchain
+					);
+					if (swapchain->swapchain_maintenance1_supported) {
+						for (auto const& frame : swapchain->synchronization) {
+							(void)scheduler.device->waitForFences(
+							    *frame.fence,
+							    true,
+							    (std::numeric_limits<std::uint64_t>::max)(),
+							    *scheduler.dispatcher
+							);
+						}
+					} else {
+						scheduler.device->waitIdle(*scheduler.dispatcher);
+					}
+					presentation->cache.Put(preparation.target, std::move(replacement));
+				}
+				if (stop_token.stop_requested()) {
+					break;
+				}
+				if (acquired->result != vk::Result::eSuccess &&
+				    acquired->result != vk::Result::eSuboptimalKHR) {
+					throw vk::SystemError(
+					    acquired->result,
+					    "Vulkan acquireNextImageKHR failed"
+					);
+				}
+				if (swapchain->swapchain_maintenance1_supported) {
+					scheduler.device->resetFences(
+					    *synchronization->fence,
+					    *scheduler.dispatcher
+					);
+				} else {
+					/// The fallback acquire fence proves that WSI finished signaling
+					/// image_available. Reset it so the post-Present retirement submit can
+					/// reuse the fence without allocating another synchronization object.
+					(void)scheduler.device->waitForFences(
+					    *synchronization->fence,
+					    true,
+					    (std::numeric_limits<std::uint64_t>::max)(),
+					    *scheduler.dispatcher
+					);
+					scheduler.device->resetFences(
+					    *synchronization->fence,
+					    *scheduler.dispatcher
+					);
+				}
+				/// The frame slot state is committed while its context is still locked.
+				acquired_swapchain = swapchain->impl;
+				acquired_image = swapchain->back_buffers[acquired->value];
+				acquired_extent = swapchain->extent;
+				image_available = synchronization->acquire_semaphore;
+				retirement_fence = synchronization->fence;
+				acquired_image_index = acquired->value;
+				acquired_maintenance1_supported = swapchain->swapchain_maintenance1_supported;
+				swapchain->current_back_buffer_index = acquired->value;
+				swapchain->last_back_buffer_index = synchronization_index;
+				if (acquired->result == vk::Result::eSuboptimalKHR) {
+					swapchain->out_of_date = true;
+				}
+			}
+			/// Publication only needs the values captured above, so it runs unlocked.
+			auto present_semaphore = scheduler.device->createSemaphore(
+			    vk::SemaphoreCreateInfo{},
+			    nullptr,
+			    *scheduler.dispatcher
+			);
+			vk::SharedSemaphore present_ready(
+			    present_semaphore,
+			    scheduler.device,
+			    {nullptr, *scheduler.dispatcher}
+			);
+			auto work_index = presentation_works.size();
+			presentation_works.emplace_back(
+			    preparation.batch,
+			    preparation.command.source,
+			    preparation.target,
+			    family,
+			    acquired_swapchain,
+			    acquired_image,
+			    acquired_extent,
+			    image_available,
+			    std::move(present_ready),
+			    retirement_fence,
+			    acquired_image_index,
+			    acquired_maintenance1_supported
+			);
+			prepared[preparation.batch].presentations.emplace_back(work_index);
+			prepared[preparation.batch].waits.emplace_back(
+			    *presentation_works.back().image_available
+			);
+			prepared[preparation.batch].signals.emplace_back(
+			    *presentation_works.back().present_ready
+			);
+		}
+		/// A retirement fence reset during acquire but never re-signaled would
+		/// strand any earlier token still polling it. An empty submission signals
+		/// it immediately once the device is idle, releasing those references.
+		auto ReleaseRetirementFence = [&](PresentationWork const& work) {
+			try {
+				auto& queue = GetQueue(work.batch);
+				std::unique_lock<std::mutex> queue_lock(queue.GetSubmissionMutex());
+				{
+					queue.GetNativeQueue()->submit(
+					    vk::SubmitInfo{},
+					    *work.retirement_fence,
+					    *scheduler.dispatcher
+					);
+				}
+			} catch (...) {
+				/// Device loss completes outstanding tokens through the error channel.
+			}
+		};
+		auto DiscardAcquiredPresentations = [&]() {
+			if (!presentation_works.empty()) {
+				/// Error/cancellation paths may overlap an earlier Present that still owns
+				/// cache synchronization. Performance is irrelevant here; device-idle is
+				/// the only portable destruction boundary without present-wait support.
+				scheduler.device->waitIdle(*scheduler.dispatcher);
+			}
+			for (auto const& work : presentation_works) {
+				ReleaseRetirementFence(work);
+				auto presentation = FindPresentation(work.family);
+				if (!presentation) {
+					continue;
+				}
+				std::unique_lock<std::mutex> presentation_lock(presentation->mutex);
+				presentation->cache.Erase(work.target);
+			}
+		};
+		if (stop_token.stop_requested()) {
+			DiscardAcquiredPresentations();
+			token.m_is_cancelled = true;
+			return MakeCompletionToken(std::move(token));
+		}
+		for (std::size_t resource = 0u; resource < plan.first_accesses.size(); ++resource) {
+			if (auto timeline =
+			        std::get_if<TimelineCompletion>(&resources[resource].get().completion)) {
+				for (auto const& access : plan.first_accesses[resource]) {
+					prepared[access.batch].external_waits.emplace_back(*timeline);
+				}
+			}
+		}
+
+		for (auto index : prefixes) {
+			auto resource = ownership_batches[index - plan.batches.size()].resource;
+			if (auto timeline =
+			        std::get_if<TimelineCompletion>(&resources[resource].get().completion)) {
+				prepared[index].external_waits.emplace_back(*timeline);
+			}
+		}
+
+		if (scheduler.timeline_semaphore_supported) {
+			/// Reserve this graph's timeline values as one short transaction. Recording
+			/// and submission do not hold the completion-point registry lock.
+			std::unique_lock<std::mutex> completion_points_lock(
+			    scheduler.completion_points_mutex
+			);
+			auto& timelines = std::get<vulkan::CommandSchedulerContext::TimelineMap>(
+			    scheduler.completion_points
+			);
+			for (auto index : submission_order) {
+				auto identifier = GetQueue(index).GetIdentifier();
+				auto [timeline, inserted] = timelines.try_emplace(identifier);
+				if (inserted) {
+					vk::SemaphoreTypeCreateInfo type_info(vk::SemaphoreType::eTimeline, 0u);
+					vk::SemaphoreCreateInfo info;
+					info.pNext = &type_info;
+					auto native =
+					    scheduler.device->createSemaphore(info, nullptr, *scheduler.dispatcher);
+					timeline->second.semaphore = vk::SharedSemaphore(
+					    native,
+					    scheduler.device,
+					    {nullptr, *scheduler.dispatcher}
+					);
+				}
+				++timeline->second.value;
+				prepared[index].timeline = timeline->second;
+			}
+		} else {
+			/// A binary semaphore belongs to its consumer batch. The consumer fence is
+			/// the first point proving the wait executed and therefore the only safe
+			/// retirement point for the semaphore.
+			auto allocator = std::get<std::shared_ptr<BinaryCompletionPointAllocator>>(
+			    scheduler.completion_points
+			);
+			token.m_binary_completions.reserve(prepared.size() + plan.last_accesses.size());
+			for (std::size_t index = 0u; index < prepared.size(); ++index) {
+				auto destination = GetQueue(index).GetIdentifier();
+				auto incoming =
+				    std::ranges::count_if(dependencies[index], [&](std::size_t dependency) {
+					    return GetQueue(dependency).GetIdentifier() != destination;
+				    });
+				prepared[index].binary_completion = token.m_binary_completions.size();
+				token.m_binary_completions.emplace_back(
+				    allocator->AllocateCompletionPoint(incoming)
+				);
+			}
+			for (std::size_t index = 0u; index < prepared.size(); ++index) {
+				auto destination = GetQueue(index).GetIdentifier();
+				auto& completion = token.m_binary_completions[*prepared[index].binary_completion];
+				std::size_t semaphore_index = 0u;
+				for (auto dependency : dependencies[index]) {
+					if (GetQueue(dependency).GetIdentifier() == destination) {
+						continue;
+					}
+					auto semaphore = *completion.m_consumed_semaphores[semaphore_index++];
+					prepared[index].waits.emplace_back(semaphore);
+					prepared[dependency].signals.emplace_back(semaphore);
+				}
+			}
+		}
+
+		if (!scheduler.timeline_semaphore_supported) {
+			auto allocator = std::get<std::shared_ptr<BinaryCompletionPointAllocator>>(
+			    scheduler.completion_points
+			);
+			std::size_t semaphore_demand = 0u;
+			std::ranges::for_each(token.m_binary_completions, [&](auto const& completion) {
+				semaphore_demand += completion.m_consumed_semaphores.size();
+			});
+			std::unique_lock lock(allocator->m_mutex);
+			allocator->m_fence_retention_demand = token.m_binary_completions.size();
+			allocator->m_semaphore_retention_demand = semaphore_demand;
+		}
+
+		/// Phase 2: command buffers are independent after serial preparation. A
+		/// recording exception is stored in its batch and returned as a vacuous token.
+		std::atomic_bool cancelled = false;
+		execution.RecordBatches(
+		    prepared,
+		    token,
+		    plan,
+		    ownership_batches,
+		    resource_anchors,
+		    resource_final_families,
+		    queue_identifiers,
+		    resources,
+		    resource_metadata,
+		    views,
+		    pipelines,
+		    resource_groups,
+		    presentation_works,
+		    resource_had_anchor,
+		    stop_token,
+		    cancelled
+		);
+
+		for (auto const& batch : prepared) {
+			if (batch.recording_error) {
+				DiscardAcquiredPresentations();
+				token.m_exception = batch.recording_error;
+				return MakeCompletionToken(std::move(token));
+			}
+		}
+		if (cancelled.load(std::memory_order_acquire) || stop_token.stop_requested()) {
+			DiscardAcquiredPresentations();
+			token.m_is_cancelled = true;
+			return MakeCompletionToken(std::move(token));
+		}
+		for (auto& batch : prepared) {
+			for (auto& render_pass : batch.render_passes) {
+				token.m_render_passes.emplace_back(std::move(render_pass));
+			}
+			for (auto& framebuffer : batch.framebuffers) {
+				token.m_framebuffers.emplace_back(std::move(framebuffer));
+			}
+		}
+
+		/// Phase 3: group by physical QueueIdentifier rather than logical QueueType.
+		/// QueueAllocator may assign two logical peers to different queue indices,
+		/// while different logical roles may resolve to the same physical queue.
+		std::vector<std::vector<std::size_t>> queue_batches;
+		std::unordered_map<QueueIdentifier, std::size_t> queue_indices;
+		for (auto index : submission_order) {
+			auto identifier = GetQueue(index).GetIdentifier();
+			auto [queue, inserted] =
+			    queue_indices.try_emplace(identifier, queue_batches.size());
+			if (inserted) {
+				queue_batches.emplace_back();
+			}
+			queue_batches[queue->second].emplace_back(index);
+		}
+		/// A worker publishes submission success before a dependent worker constructs
+		/// a GPU wait. Failed dependencies are cancelled transitively; this prevents
+		/// waiting for a timeline value or binary semaphore that will never be signaled.
+		std::vector<std::atomic<std::uint8_t>> submission_states(prepared.size());
+		std::vector<std::optional<QueueWorkToken>> committed_work(prepared.size());
+		execution.SubmitQueues(
+		    prepared,
+		    token,
+		    plan,
+		    queue_batches,
+		    dependencies,
+		    submission_states,
+		    committed_work,
+		    reservation,
+		    ownership_reservation
+		);
+
+		if (!scheduler.timeline_semaphore_supported) {
+			/// A skipped consumer must still consume every semaphore whose producer
+			/// submission succeeded. Otherwise those semaphores remain signaled and
+			/// cannot be recycled or destroyed safely. Semaphores belonging to failed
+			/// producers were never submitted and are removed without a GPU wait.
+			for (std::size_t index = 0u; index < prepared.size(); ++index) {
+				if (submission_states[index].load(std::memory_order_acquire) != 2u ||
+				    !prepared[index].binary_completion) {
+					continue;
+				}
+				auto& completion = token.m_binary_completions[*prepared[index].binary_completion];
+				std::vector<vk::SharedSemaphore> submitted_semaphores;
+				submitted_semaphores.reserve(completion.m_consumed_semaphores.size());
+				std::vector<vk::Semaphore> waits;
+				std::size_t semaphore_index = 0u;
+				auto destination = queue_identifiers[index];
+				for (auto dependency : dependencies[index]) {
+					if (queue_identifiers[dependency] == destination) {
+						continue;
+					}
+					if (submission_states[dependency].load(std::memory_order_acquire) == 1u) {
+						waits.emplace_back(*completion.m_consumed_semaphores[semaphore_index]);
+						submitted_semaphores.emplace_back(
+						    std::move(completion.m_consumed_semaphores[semaphore_index])
+						);
+					}
+					++semaphore_index;
+				}
+				completion.m_consumed_semaphores = std::move(submitted_semaphores);
+				if (waits.empty()) {
+					continue;
+				}
+				try {
+					auto& queue = GetQueue(index);
+					std::unique_lock<std::mutex> queue_lock(queue.GetSubmissionMutex());
+					std::vector<vk::PipelineStageFlags> stages(
+					    waits.size(),
+					    vk::PipelineStageFlagBits::eAllCommands
+					);
+					vk::SubmitInfo cleanup(waits, stages, {}, {});
+					{
+						queue.GetNativeQueue()->submit(
+						    cleanup,
+						    *completion.m_fence,
+						    *scheduler.dispatcher
+						);
+					}
+					completion.m_submitted = true;
+				} catch (...) {
+					if (!prepared[index].submission_error) {
+						prepared[index].submission_error = std::current_exception();
+					}
+				}
+			}
+		}
+
+		for (std::size_t index = 0u; index < prepared.size(); ++index) {
+			if (prepared[index].timeline &&
+			    submission_states[index].load(std::memory_order_acquire) == 1u) {
+				token.m_timeline_completions.emplace_back(*prepared[index].timeline);
+			}
+			if (committed_work[index]) {
+				token.m_work_tokens.emplace_back(std::move(*committed_work[index]));
+			}
+		}
+		for (auto const& batch : prepared) {
+			if (batch.submission_error) {
+				token.m_exception = batch.submission_error;
+				break;
+			}
+		}
+		if (!presentation_works.empty()) {
+			std::unordered_map<QueueIdentifier, std::vector<std::size_t>> present_groups;
+			auto has_abandoned_acquire =
+			    std::ranges::any_of(presentation_works, [&](PresentationWork const& work) {
+				    return submission_states[work.batch].load(std::memory_order_acquire) != 1u;
+			    });
+			if (has_abandoned_acquire) {
+				scheduler.device->waitIdle(*scheduler.dispatcher);
+			}
+			for (std::size_t index = 0u; index < presentation_works.size(); ++index) {
+				auto const& work = presentation_works[index];
+				if (submission_states[work.batch].load(std::memory_order_acquire) == 1u) {
+					present_groups[queue_identifiers[work.batch]].emplace_back(index);
+				} else {
+					/// The acquire semaphore was never consumed by a queue submission. Remove
+					/// the whole cache entry so neither the acquired image nor its frame-slot
+					/// synchronization can be reused by a later execution. Signal the reset
+					/// retirement fence first so earlier tokens polling it can complete.
+					ReleaseRetirementFence(work);
+					auto presentation = FindPresentation(work.family);
+					std::unique_lock<std::mutex> presentation_lock(presentation->mutex);
+					presentation->cache.Erase(work.target);
+				}
+			}
+			for (auto const& [identifier, work_indices] : present_groups) {
+				try {
+					auto& queue = GetQueue(presentation_works[work_indices.front()].batch);
+					std::unique_lock<std::mutex> queue_lock(queue.GetSubmissionMutex());
+					std::vector<vk::Semaphore> waits;
+					std::vector<vk::SwapchainKHR> swapchains;
+					std::vector<std::uint32_t> image_indices;
+					std::vector<vk::Fence> present_fences;
+					std::vector<vk::Result> results(work_indices.size());
+					waits.reserve(work_indices.size());
+					swapchains.reserve(work_indices.size());
+					image_indices.reserve(work_indices.size());
+					present_fences.reserve(work_indices.size());
+					auto use_present_fences = std::ranges::all_of(
+					    work_indices,
+					    [&presentation_works](std::size_t work_index) {
+						    return presentation_works[work_index]
+						        .swapchain_maintenance1_supported;
+					    }
+					);
+					for (auto work_index : work_indices) {
+						auto const& work = presentation_works[work_index];
+						waits.emplace_back(*work.present_ready);
+						swapchains.emplace_back(*work.swapchain);
+						image_indices.emplace_back(work.image_index);
+						if (use_present_fences) {
+							present_fences.emplace_back(*work.retirement_fence);
+						}
+					}
+					vk::PresentInfoKHR present_info(waits, swapchains, image_indices, results);
+					vk::SwapchainPresentFenceInfoKHR present_fence_info;
+					if (use_present_fences) {
+						/// maintenance1 makes each fence track the corresponding swapchain's
+						/// presentation completion. This is stronger than queue submission
+						/// completion and is the exact lifetime boundary for the frame slot.
+						present_fence_info.swapchainCount =
+						    static_cast<std::uint32_t>(present_fences.size());
+						present_fence_info.pFences = present_fences.data();
+						present_info.pNext = &present_fence_info;
+					}
+					auto aggregate =
+					    queue.GetNativeQueue()->presentKHR(present_info, *scheduler.dispatcher);
+					for (
+					    std::size_t position = 0u; position < work_indices.size(); ++position
+					) {
+						auto& work = presentation_works[work_indices[position]];
+						auto result = results[position];
+						if (result == vk::Result::eErrorOutOfDateKHR ||
+						    aggregate == vk::Result::eErrorOutOfDateKHR) {
+							auto presentation = FindPresentation(work.family);
+							std::unique_lock<std::mutex> presentation_lock(presentation->mutex);
+							if (presentation->cache.Contains(work.target)) {
+								presentation->cache.Get(work.target).out_of_date = true;
+							}
+						} else if (
+						    result != vk::Result::eSuccess &&
+						    result != vk::Result::eSuboptimalKHR
+						) {
+							throw vk::SystemError(result, "Vulkan queue present failed");
+						}
+						if (!use_present_fences) {
+							/// Without maintenance1 Vulkan exposes no Present fence. A following
+							/// empty submission provides the best available queue-side retirement
+							/// point for the transient present-ready semaphore and frame slot.
+							{
+								queue.GetNativeQueue()->submit(
+								    vk::SubmitInfo{},
+								    *work.retirement_fence,
+								    *scheduler.dispatcher
+								);
+							}
+						}
+						token.m_presentation_semaphores.emplace_back(work.present_ready);
+						token.m_presentation_fences.emplace_back(work.retirement_fence);
+					}
+				} catch (...) {
+					if (!token.m_exception) {
+						token.m_exception = std::current_exception();
+					}
+					/// Present may have consumed only a prefix of the group. Drain the device
+					/// before erasing every affected cache entry so no swapchain or WSI
+					/// synchronization object is destroyed while still referenced.
+					scheduler.device->waitIdle(*scheduler.dispatcher);
+					for (auto work_index : work_indices) {
+						auto const& work = presentation_works[work_index];
+						/// Unconsumed presents leave their retirement fence reset; signal it
+						/// so earlier tokens polling the frame slot can still complete.
+						ReleaseRetirementFence(work);
+						auto presentation = FindPresentation(work.family);
+						if (presentation) {
+							std::unique_lock<std::mutex> presentation_lock(presentation->mutex);
+							presentation->cache.Erase(work.target);
+						}
+					}
+					break;
+				}
+			}
+		}
+		bool device_drained_after_error = false;
+		if (token.m_exception) {
+			/// Partial submission can leave both binary semaphores and resources without
+			/// a single publishable join point. Draining is an error-only recovery path:
+			/// it retires native synchronization and permits a monostate resource
+			/// completion for terminal work that did execute.
+			try {
+				scheduler.device->waitIdle(*scheduler.dispatcher);
+				device_drained_after_error = true;
+			} catch (...) {
+				/// Preserve the original phase-3 error. Device-lost makes further state
+				/// recovery meaningless, while token-owned handles still retain lifetimes.
+			}
+		}
+		/// Publish each resource whose complete terminal set was submitted, even if an
+		/// unrelated batch failed. Skipping the entire transaction would leave CPU
+		/// ownership/layout bookkeeping behind GPU work that really executed.
+		for (std::size_t resource = 0u; resource < plan.last_accesses.size(); ++resource) {
+			if (plan.last_accesses[resource].empty()) {
+				continue;
+			}
+			auto terminals_submitted = std::ranges::all_of(
+			    plan.last_accesses[resource],
+			    [&](ExecutionBoundaryAccess const& access) {
+				    return submission_states[access.batch].load(std::memory_order_acquire) ==
+				        1u;
+			    }
+			);
+			if (!terminals_submitted) {
+				continue;
+			}
+			auto const& last = plan.last_accesses[resource].back();
+			auto completion_batch = resource_returns[resource].value_or(last.batch);
+			if (submission_states[completion_batch].load(std::memory_order_acquire) != 1u) {
+				continue;
+			}
+			auto& native = resources[resource].get();
+			/// @brief Publish the actual terminal owner after any required consolidation completes.
+			native.owner_family = resource_final_families[resource];
+			if (device_drained_after_error) {
+				native.completion = std::monostate{};
+			} else if (prepared[completion_batch].timeline) {
+				native.completion = *prepared[completion_batch].timeline;
+			} else {
+				token.m_binary_completions[*prepared[completion_batch].binary_completion]
+				    .m_fence_published = true;
+				native.completion =
+				    token.m_binary_completions[*prepared[completion_batch].binary_completion]
+				        .m_fence;
+			}
+		}
+		return MakeCompletionToken(std::move(token));
+
+	}
 
 } // namespace fyuu_rhi::execution
 #endif // !defined(__APPLE__)

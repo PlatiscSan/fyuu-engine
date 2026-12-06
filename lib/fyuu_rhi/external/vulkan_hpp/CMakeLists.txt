@@ -1,14 +1,6 @@
 cmake_minimum_required(VERSION 3.28)
 project(VulkanHppModule)
 
-# The experimental Vulkan-Hpp C++ module does `export import std;`, which clang +
-# MSVC STL cannot provide. In that configuration the RHI Vulkan backend uses
-# <vulkan/vulkan_shared.hpp> and never links this target, so skip building it.
-if(FYUU_RHI_USE_VULKAN_HEADER)
-	message(STATUS "VulkanHppModule: skipped; clang + MSVC STL lacks import std (RHI uses headers)")
-	return()
-endif()
-
 add_library(${PROJECT_NAME} STATIC)
 
 find_package(Vulkan REQUIRED)
@@ -51,15 +43,12 @@ target_compile_definitions(${PROJECT_NAME}
     PRIVATE
         VK_USE_PLATFORM_WIN32_KHR
 )
+elseif(ANDROID)
+    target_compile_definitions(${PROJECT_NAME} PRIVATE VK_USE_PLATFORM_ANDROID_KHR)
 elseif(UNIX)
 target_compile_definitions(${PROJECT_NAME} 
     PRIVATE
         VK_USE_PLATFORM_WAYLAND_KHR
         VK_USE_PLATFORM_XLIB_KHR
-)
-elseif(ANDROID)
-target_compile_definitions(${PROJECT_NAME} 
-    PRIVATE
-        VkAndroidSurfaceCreateInfoKHR
 )
 endif(WIN32)

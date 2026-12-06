@@ -38,7 +38,7 @@ namespace fyuu_rhi {
 			buffer->didModifyRange(NS::Range::Make(range.offset, range.size));
 		}
 
-		ResourceMapScope operator()(ResourceDataRange range, bool writable) const {
+		ResourceMapping operator()(ResourceDataRange range, bool writable) const {
 			auto buffer = std::get_if<NS::SharedPtr<MTL::Buffer>>(&resource->impl);
 			if (!buffer) {
 				throw std::invalid_argument("A Metal texture cannot be mapped directly");
@@ -47,14 +47,11 @@ namespace fyuu_rhi {
 			if (!data) {
 				throw std::runtime_error("Failed to map a Metal readback buffer");
 			}
-			return ResourceMapScope(
+			return ResourceMapping{
 				resource,
 				data + range.offset,
-				range.offset,
-				range.size,
-				writable,
 				Unmap
-			);
+			};
 		}
 	};
 

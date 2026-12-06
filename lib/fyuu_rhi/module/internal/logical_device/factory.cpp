@@ -34,30 +34,31 @@ namespace fyuu_rhi {
 
 	struct LogicalDeviceImplementation {
 		std::variant<
-			std::monostate,
+		    std::monostate,
 #if defined(_WIN32) && !defined(__EMSCRIPTEN__)
-			d3d12::LogicalDevice,
+		    d3d12::LogicalDevice,
 #endif // defined(_WIN32)
 #if defined(__APPLE__) && !defined(__EMSCRIPTEN__)
-			metal::LogicalDevice,
+		    metal::LogicalDevice,
 #elif !defined(__EMSCRIPTEN__)
-			vulkan::LogicalDevice,
-			opengl::LogicalDevice,
+		    vulkan::LogicalDevice,
+		    opengl::LogicalDevice,
 #endif // !defined(__APPLE__)
-			webgpu::LogicalDevice
-		> native;
+		    webgpu::LogicalDevice>
+		    native;
 	};
 
 	/** @brief Emits inline-storage lifecycle operations where native template definitions are available. */
-	template class details::FastPimpl<LogicalDeviceImplementation, 384u>;
 
 	template <class NativeLogicalDevice>
 	LogicalDevice MakeLogicalDevice(NativeLogicalDevice&& native) {
 		return LogicalDevice(
-			LogicalDevice::ImplementationStorage(
-				std::in_place, std::forward<NativeLogicalDevice>(native)
-			)
+		    LogicalDevice::ImplementationStorage(std::forward<NativeLogicalDevice>(native))
 		);
 	}
 
 } // namespace fyuu_rhi
+
+namespace plastic {
+	template class FastPimpl<fyuu_rhi::LogicalDeviceImplementation, 384u>;
+} // namespace plastic

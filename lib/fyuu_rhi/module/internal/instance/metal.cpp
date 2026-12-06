@@ -18,6 +18,8 @@ module fyuu_rhi:metal_instance;
 #if defined(__cpp_lib_modules)
 import std;
 #endif // defined(__cpp_lib_modules)
+import :log;
+import :cache;
 import :instance_dispatch;
 import :instance_factory;
 import :metal_data;
@@ -27,8 +29,13 @@ namespace fyuu_rhi {
 
 	template <>
 	struct CreateInstance<metal::Instance> {
-		metal::Instance operator()() const noexcept {
-			return {};
+		/// @brief Diagnostics handed over to the created instance.
+		fyuu_rhi::log::LoggerHandle log_handle;
+		/// @brief Cache handed over to the created instance.
+		fyuu_rhi::cache::CacheHandle cache_handle;
+
+		metal::Instance operator()() noexcept {
+			return { std::move(log_handle), std::move(cache_handle) };
 		}
 	};
 

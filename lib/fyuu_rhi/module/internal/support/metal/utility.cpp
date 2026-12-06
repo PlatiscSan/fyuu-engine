@@ -28,10 +28,10 @@ namespace fyuu_rhi::metal {
 
 	MTL::StorageMode StorageMode(fyuu_rhi::ResourceFlags const& flags) {
 		using Bits = fyuu_rhi::ResourceFlagBits;
-		if (flags.TestMultipleInRange(Bits::DeviceLocal, Bits::DeviceReadback)) {
+		if (flags.HasMultipleInRange(Bits::DeviceLocal, Bits::DeviceReadback)) {
 			throw std::invalid_argument("A Metal resource cannot request multiple memory access policies");
 		}
-		if (flags.Test(Bits::HostVisible) || flags.Test(Bits::DeviceReadback)) {
+		if (flags.Contains(Bits::HostVisible) || flags.Contains(Bits::DeviceReadback)) {
 			// Shared storage is CPU- and GPU-visible, so it covers both upload
 			// (HostVisible) and readback (DeviceReadback). On macOS, Managed would
 			// give higher discrete-GPU bandwidth for readback, but Shared is correct
@@ -117,7 +117,7 @@ namespace fyuu_rhi::metal {
 		};
 		MTL::PixelFormat result = MTL::PixelFormat::Invalid;
 		for (auto const& [flag, format] : formats) {
-			if (!flags.Test(flag)) {
+			if (!flags.Contains(flag)) {
 				continue;
 			}
 			if (result != MTL::PixelFormat::Invalid) {
@@ -133,15 +133,15 @@ namespace fyuu_rhi::metal {
 
 	MTL::TextureType TextureType(fyuu_rhi::ResourceFlags const& flags, std::size_t depth_or_array_layers) {
 		using Bits = fyuu_rhi::ResourceFlagBits;
-		if (flags.TestMultipleInRange(Bits::Texture1D, Bits::Texture3D)) {
+		if (flags.HasMultipleInRange(Bits::Texture1D, Bits::Texture3D)) {
 			throw std::invalid_argument("A Metal texture requires exactly one dimension");
 		}
-		if (flags.Test(Bits::Texture1D)) {
+		if (flags.Contains(Bits::Texture1D)) {
 			return depth_or_array_layers > 1u ?
 				MTL::TextureType::TextureType1DArray :
 				MTL::TextureType::TextureType1D;
 		}
-		if (flags.Test(Bits::Texture3D)) {
+		if (flags.Contains(Bits::Texture3D)) {
 			return MTL::TextureType::TextureType3D;
 		}
 		return depth_or_array_layers > 1u ?
@@ -152,12 +152,12 @@ namespace fyuu_rhi::metal {
 	MTL::TextureUsage TextureUsage(fyuu_rhi::ResourceFlags const& flags) noexcept {
 		using Bits = fyuu_rhi::ResourceFlagBits;
 		MTL::TextureUsage result = MTL::TextureUsage::ShaderRead;
-		if (flags.Test(Bits::StorageBinding)) {
+		if (flags.Contains(Bits::StorageBinding)) {
 			result |= MTL::TextureUsage::ShaderWrite;
 		}
-		if (flags.Test(Bits::RenderAttachment) ||
-			flags.Test(Bits::TransientAttachment) ||
-			flags.Test(Bits::StorageAttachment)) {
+		if (flags.Contains(Bits::RenderAttachment) ||
+			flags.Contains(Bits::TransientAttachment) ||
+			flags.Contains(Bits::StorageAttachment)) {
 			result |= MTL::TextureUsage::RenderTarget;
 		}
 		return result;
@@ -177,7 +177,7 @@ namespace fyuu_rhi::metal {
 		std::size_t result = 1u;
 		bool found = false;
 		for (auto const& [flag, count] : counts) {
-			if (!flags.Test(flag)) {
+			if (!flags.Contains(flag)) {
 				continue;
 			}
 			if (found) {
@@ -204,7 +204,7 @@ namespace fyuu_rhi::metal {
 		};
 		std::optional<MTL::TextureType> result;
 		for (auto const& [flag, type] : types) {
-			if (!flags.Test(flag)) {
+			if (!flags.Contains(flag)) {
 				continue;
 			}
 			if (result) {

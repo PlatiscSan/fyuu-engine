@@ -14,6 +14,7 @@ module;
 #include <algorithm>
 
 #include <cstdint>
+#include <array>
 #include <unordered_map>
 
 #include <chrono>
@@ -54,15 +55,12 @@ import std;
 #endif // defined(__cpp_lib_modules)
 import :execution;
 import :memory_pressure;
+import :cache;
+import :log;
 import :pipeline;
 
 namespace fyuu_rhi::opengl {
-	enum class RetiredObjectType : std::uint8_t {
-		Buffer,
-		Texture,
-		Sampler,
-		Program
-	};
+	enum class RetiredObjectType : std::uint8_t { Buffer, Texture, Sampler, Program };
 } // namespace fyuu_rhi::opengl
 
 namespace {
@@ -72,24 +70,14 @@ namespace {
 		GLsync sync;
 	};
 
-	std::deque<RetiredObject>& RetiredObjects() {
-		static std::deque<RetiredObject> objects;
-		return objects;
-	}
-
-	std::mutex& RetiredObjectsMutex() {
-		static std::mutex mutex;
-		return mutex;
-	}
-
-	/** @brief Lets the busy-polling consumer skip the retirement lock when empty.
-	 * @note The queue remains protected by its mutex. Producers publish only after
-	 * insertion succeeds, and consumers clear the hint while holding that mutex.
-	 */
-	std::atomic_bool& HasRetiredObjects() {
-		static std::atomic_bool pending = false;
-		return pending;
-	}
+	/// @brief Native objects waiting for a thread with a current context to delete them.
+	std::deque<RetiredObject> s_retired_objects;
+	/// @brief Guards @ref s_retired_objects.
+	std::mutex s_retired_objects_mutex;
+	/// @brief Lets the busy-polling consumer skip the retirement lock when empty.
+	/// @note Producers publish only after insertion succeeds, and consumers clear the
+	/// hint while holding @ref s_retired_objects_mutex.
+	std::atomic_bool s_has_retired_objects = false;
 } // namespace
 
 namespace fyuu_rhi::opengl {
@@ -98,11 +86,10 @@ namespace fyuu_rhi::opengl {
 			return;
 		}
 		try {
-			std::unique_lock lock(RetiredObjectsMutex());
-			RetiredObjects().emplace_back(type, impl, nullptr);
-			HasRetiredObjects().store(true, std::memory_order_release);
-		}
-		catch (...) {
+			std::unique_lock lock(s_retired_objects_mutex);
+			s_retired_objects.emplace_back(type, impl, nullptr);
+			s_has_retired_objects.store(true, std::memory_order_release);
+		} catch (...) {
 			// Leaking a native name during allocation failure is safer than entering
 			// an OpenGL driver without a current context from this noexcept deleter.
 		}
@@ -113,36 +100,31 @@ namespace fyuu_rhi::opengl {
 			return;
 		}
 		try {
-			std::unique_lock lock(RetiredObjectsMutex());
-			RetiredObjects().emplace_back(
-				RetiredObjectType::Buffer,
-				0u,
-				sync
-			);
-			HasRetiredObjects().store(true, std::memory_order_release);
-		}
-		catch (...) {
+			std::unique_lock lock(s_retired_objects_mutex);
+			s_retired_objects.emplace_back(RetiredObjectType::Buffer, 0u, sync);
+			s_has_retired_objects.store(true, std::memory_order_release);
+		} catch (...) {
 			// See RetireObject(): failure must not call GL from the wrong thread.
 		}
 	}
 
 	void CollectRetiredObjects() noexcept {
-		if (!HasRetiredObjects().load(std::memory_order_acquire)) {
+		if (!s_has_retired_objects.load(std::memory_order_acquire)) {
 			return;
 		}
-		std::unique_lock lock(RetiredObjectsMutex());
+		std::unique_lock lock(s_retired_objects_mutex);
 		/** @brief Skip temporary deque construction on the fence-polling empty path.
 		 * @note The emptiness check shares the producer lock, so retirement cannot
 		 * race with draining. Native deletion remains outside that lock.
 		 * Debug iterator proxies may allocate even for an empty container.
 		 */
-		if (RetiredObjects().empty()) {
-			HasRetiredObjects().store(false, std::memory_order_release);
+		if (s_retired_objects.empty()) {
+			s_has_retired_objects.store(false, std::memory_order_release);
 			return;
 		}
-		auto objects = std::move(RetiredObjects());
-		RetiredObjects().clear();
-		HasRetiredObjects().store(false, std::memory_order_release);
+		auto objects = std::move(s_retired_objects);
+		s_retired_objects.clear();
+		s_has_retired_objects.store(false, std::memory_order_release);
 		lock.unlock();
 		for (auto const& object : objects) {
 			if (object.sync) {
@@ -150,20 +132,20 @@ namespace fyuu_rhi::opengl {
 				continue;
 			}
 			switch (object.type) {
-			case RetiredObjectType::Buffer: {
-				glDeleteBuffers(1, &object.impl);
-				break;
-			}
-			case RetiredObjectType::Texture: {
-				glDeleteTextures(1, &object.impl);
-				break;
-			}
-			case RetiredObjectType::Sampler:
-				glDeleteSamplers(1, &object.impl);
-				break;
-			case RetiredObjectType::Program:
-				glDeleteProgram(object.impl);
-				break;
+				case RetiredObjectType::Buffer: {
+					glDeleteBuffers(1, &object.impl);
+					break;
+				}
+				case RetiredObjectType::Texture: {
+					glDeleteTextures(1, &object.impl);
+					break;
+				}
+				case RetiredObjectType::Sampler:
+					glDeleteSamplers(1, &object.impl);
+					break;
+				case RetiredObjectType::Program:
+					glDeleteProgram(object.impl);
+					break;
 			}
 		}
 	}
@@ -185,20 +167,29 @@ namespace fyuu_rhi::opengl {
 		void operator()(EGLContext context) const noexcept;
 	};
 
-	using ManagedEGLDisplay = boost::scope::unique_resource<
-		EGLDisplay,
-		EGLDisplayDeleter
-	>;
-	using ManagedEGLSurface = boost::scope::unique_resource<
-		EGLSurface,
-		EGLSurfaceDeleter
-	>;
-	using ManagedEGLContext = boost::scope::unique_resource<
-		EGLContext,
-		EGLContextDeleter
-	>;
+	using ManagedEGLDisplay = boost::scope::unique_resource<EGLDisplay, EGLDisplayDeleter>;
+	using ManagedEGLSurface = boost::scope::unique_resource<EGLSurface, EGLSurfaceDeleter>;
+	using ManagedEGLContext = boost::scope::unique_resource<EGLContext, EGLContextDeleter>;
 #endif // defined(__linux__) || defined(__ANDROID__)
 
+	/** @brief Window system an OpenGL instance was created through. */
+	enum class WindowSystem : std::uint8_t {
+		WGL,
+		GLX,
+		EGL
+	};
+
+	/** @brief Fields every OpenGL instance shares regardless of its window system. */
+	struct GLInstance {
+		/// @brief Diagnostics this instance owns for its lifetime.
+		fyuu_rhi::log::LoggerHandle log;
+		/// @brief Cache this instance owns for its lifetime.
+		cache::CacheHandle cache;
+		/// @brief Monotonic identity used to key per-thread contexts.
+		std::uint64_t generation;
+		/// @brief Window system whose native struct this object actually is.
+		WindowSystem window_system;
+	};
 #if defined(_WIN32)
 	struct WindowDeleter {
 		void operator()(HWND window) const noexcept;
@@ -206,13 +197,28 @@ namespace fyuu_rhi::opengl {
 
 	using Window = boost::scope::unique_resource<HWND, WindowDeleter>;
 
-	struct Instance {
-		Window window;
-		HDC device_context;
-		HGLRC context;
-		DWORD owner_thread;
-		std::uint64_t generation;
+	struct DeviceContextDeleter {
+		HWND window;
+		void operator()(HDC device_context) const noexcept;
 	};
+
+	struct RenderingContextDeleter {
+		void operator()(HGLRC context) const noexcept;
+	};
+
+	using ManagedDeviceContext = boost::scope::unique_resource<HDC, DeviceContextDeleter>;
+	using ManagedRenderingContext = boost::scope::unique_resource<HGLRC, RenderingContextDeleter>;
+
+	/** @brief One OpenGL instance created through WGL. */
+	struct WGL : GLInstance {
+		Window window;
+		ManagedDeviceContext device_context;
+		ManagedRenderingContext context;
+		DWORD owner_thread;
+		/// @brief Minor version of the context the driver created.
+		std::uint32_t context_minor;
+	};
+
 #elif defined(__linux__) && !defined(__ANDROID__)
 	struct DisplayDeleter {
 		void operator()(Display* display) const noexcept;
@@ -241,46 +247,76 @@ namespace fyuu_rhi::opengl {
 	using ManagedDrawable = boost::scope::unique_resource<GLXDrawable, DrawableDeleter>;
 	using ManagedContext = boost::scope::unique_resource<GLXContext, ContextDeleter>;
 
-	struct GLXInstance {
+	/** @brief One OpenGL instance created through GLX; owns its diagnostics and cache. */
+	struct GLX : GLInstance {
 		ManagedDisplay display;
 		GLXFBConfig config;
 		ManagedColormap colormap;
 		ManagedDrawable drawable;
 		ManagedContext context;
-		std::uint64_t generation;
 	};
 
-	struct EGLInstance {
+	/** @brief One OpenGL instance created through EGL. */
+	struct EGL : GLInstance {
 		ManagedEGLDisplay display;
 		EGLConfig config;
 		ManagedEGLSurface surface;
 		ManagedEGLContext context;
-		std::uint64_t generation;
 	};
+
 #elif defined(__ANDROID__)
-	struct Instance {
+	/** @brief One OpenGL instance created through EGL. */
+	struct EGL : GLInstance {
 		ManagedEGLDisplay display;
 		EGLConfig config;
 		ManagedEGLSurface surface;
 		ManagedEGLContext context;
-		std::uint64_t generation;
 	};
+
 #endif
 
-	/// The window + GL context an OpenGL logical device is created from. The
-	/// instance types differ per platform, so a variant carries the pointer.
-#if defined(_WIN32) || defined(__ANDROID__)
-	using InstanceReference = std::variant<std::monostate, Instance const*>;
-#elif defined(__linux__) && !defined(__ANDROID__)
-	using InstanceReference = std::variant<std::monostate, GLXInstance const*, EGLInstance const*>;
+	/** @brief Concrete instance type a device holds on this platform. */
+#if defined(_WIN32)
+	using InstanceView = WGL;
+#elif defined(__ANDROID__)
+	using InstanceView = EGL;
+#else
+	using InstanceView = GLInstance;
 #endif
+
+#if defined(__linux__) || defined(__ANDROID__)
+	/** @brief Returns the EGL view of @p instance, or null when it uses another window system. */
+	inline EGL const* AsEGL(GLInstance const* instance) noexcept {
+		if (!instance || instance->window_system != WindowSystem::EGL) {
+			return nullptr;
+		}
+		return static_cast<EGL const*>(instance);
+	}
+#endif // defined(__linux__) || defined(__ANDROID__)
+#if defined(__linux__) && !defined(__ANDROID__)
+	/** @brief Returns the GLX view of @p instance, or null when it uses another window system. */
+	inline GLX const* AsGLX(GLInstance const* instance) noexcept {
+		if (!instance || instance->window_system != WindowSystem::GLX) {
+			return nullptr;
+		}
+		return static_cast<GLX const*>(instance);
+	}
+#endif // defined(__linux__) && !defined(__ANDROID__)
 
 	struct PhysicalDevice {
-		InstanceReference instance;
+		/// @brief Diagnostics borrowed from the owning instance.
+		fyuu_rhi::log::Logger* log = nullptr;
+		/// @brief Cache borrowed from the owning instance.
+		cache::Cache* cache = nullptr;
+		InstanceView const* instance = nullptr;
 	};
 
 	struct LogicalDevice {
-		InstanceReference instance;
+		/// @brief Diagnostics borrowed from the owning instance.
+		fyuu_rhi::log::Logger* log = nullptr;
+		/// @brief Cache borrowed from the owning instance.
+		cache::Cache* cache = nullptr;
+		InstanceView const* instance = nullptr;
 	};
 
 	struct CompletionState {
@@ -307,7 +343,9 @@ namespace fyuu_rhi::opengl {
 
 	struct Submission;
 
-	struct CommandSchedulerContext {
+	/** @brief Owns the GL worker and its context-affine submission resources. */
+	class CommandSchedulerContext {
+	public:
 		/** @brief Context-local VAO keyed by its complete attribute and divisor layout. */
 		struct VertexArray {
 			std::vector<pipeline::VertexBufferLayout> buffers;
@@ -329,25 +367,29 @@ namespace fyuu_rhi::opengl {
 #endif
 		};
 
-		InstanceReference instance;
-		std::atomic<std::mutex*> submission_mutex = nullptr;
-		std::atomic<std::condition_variable*> submission_condition = nullptr;
-		std::atomic<std::deque<Submission>*> submissions = nullptr;
-		std::deque<PendingSync> pending;
+		InstanceView const* m_instance = nullptr;
+		/// @brief Diagnostics borrowed from the owning logical device.
+		fyuu_rhi::log::Logger* m_log = nullptr;
+		std::atomic<std::mutex*> m_submission_mutex = nullptr;
+		std::atomic<std::condition_variable*> m_submission_condition = nullptr;
+		std::atomic<std::deque<Submission>*> m_submissions = nullptr;
+		std::deque<PendingSync> m_pending;
 		/// @brief Layouts, not reusable GL program names, identify cached vertex arrays.
-		std::vector<VertexArray> vertex_arrays;
+		std::vector<VertexArray> m_vertex_arrays;
 		/// Read framebuffer reused by Present for its blit source, created on first use and
 		/// released with the rest of the scheduler objects.
-		GLuint present_read_framebuffer = 0u;
-		std::vector<PresentTarget> present_targets;
+		GLuint m_present_read_framebuffer = 0u;
+		std::vector<PresentTarget> m_present_targets;
 		/// @brief Recent graph demand for idle presentation-target retention.
-		std::size_t present_target_demand = 0u;
-		std::exception_ptr fatal_error;
-		std::atomic_bool context_ready = false;
-		std::jthread thread;
+		std::size_t m_present_target_demand = 0u;
+		std::exception_ptr m_fatal_error;
+		std::atomic_bool m_context_ready = false;
+		std::jthread m_thread;
 
-		explicit CommandSchedulerContext(InstanceReference const& instance) noexcept
-			: instance(instance) {
+		explicit CommandSchedulerContext(
+		    InstanceView const* instance,
+		    fyuu_rhi::log::Logger* log
+		) noexcept : m_instance(instance), m_log(log) {
 		}
 
 		CommandSchedulerContext(CommandSchedulerContext const&) = delete;
@@ -360,10 +402,7 @@ namespace fyuu_rhi::opengl {
 		void DrainPendingOnShutdown();
 	};
 
-	enum class ResourceType : std::uint8_t {
-		Buffer,
-		Texture
-	};
+	enum class ResourceType : std::uint8_t { Buffer, Texture };
 
 	/** @brief Retire a native name after its last resource, view or descriptor owner releases it. */
 	struct ObjectDeleter {
@@ -388,38 +427,7 @@ namespace fyuu_rhi::opengl {
 		ResourceType type;
 		/// @brief Creation default used only by attachment ClearDefault operations.
 		TextureClearValue default_clear_value{};
-
-		Resource(GLuint buffer, GLsync creation_sync_) try
-			: impl(std::make_shared<ManagedObject>(ManagedObject(buffer, ObjectDeleter{ RetiredObjectType::Buffer }))),
-			creation_sync(creation_sync_, SyncDeleter{}),
-			target(0u),
-			format(0u),
-			type(ResourceType::Buffer) {
-		}
-		catch (...) {
-			RetireSync(creation_sync_);
-			throw;
-		}
-
-		Resource(
-			GLuint texture,
-			GLsync creation_sync_,
-			GLenum target_,
-			GLenum format_
-		) try
-			: impl(std::make_shared<ManagedObject>(ManagedObject(texture, ObjectDeleter{ RetiredObjectType::Texture }))),
-			creation_sync(creation_sync_, SyncDeleter{}),
-			target(target_),
-			format(format_),
-			type(ResourceType::Texture) {
-		}
-		catch (...) {
-			RetireSync(creation_sync_);
-			throw;
-		}
-
-		Resource(Resource&&) noexcept = default;
-		Resource& operator=(Resource&&) noexcept = default;
+		GLInstance const* instance; ///< Borrows the share group used for native buffer mappings.
 	};
 
 	struct View {
@@ -432,41 +440,10 @@ namespace fyuu_rhi::opengl {
 		std::optional<BufferRange> buffer_range;
 		GLenum target;
 		GLenum format;
-
-		View(
-			std::shared_ptr<ManagedObject> const& impl_,
-			std::optional<BufferRange> buffer_range_,
-			GLenum target_,
-			GLenum format_
-		) noexcept
-			: impl(impl_),
-			buffer_range(buffer_range_),
-			target(target_),
-			format(format_) {
-		}
-
-		View(
-			GLuint impl_,
-			std::optional<BufferRange> buffer_range_,
-			GLenum target_,
-			GLenum format_
-		)
-			: View(std::make_shared<ManagedObject>(ManagedObject(impl_, ObjectDeleter{ RetiredObjectType::Texture })), buffer_range_, target_, format_) {
-		}
-
-		View(View&&) noexcept = default;
-		View& operator=(View&&) noexcept = default;
 	};
 
 	struct Sampler {
 		std::shared_ptr<ManagedObject> impl;
-
-		explicit Sampler(GLuint impl_)
-			: impl(std::make_shared<ManagedObject>(ManagedObject(impl_, ObjectDeleter{ RetiredObjectType::Sampler }))) {
-		}
-
-		Sampler(Sampler&&) noexcept = default;
-		Sampler& operator=(Sampler&&) noexcept = default;
 	};
 
 	struct PipelineDeleter {
@@ -488,6 +465,8 @@ namespace fyuu_rhi::opengl {
 		std::uint32_t space;
 		std::uint32_t slot;
 		std::uint32_t unit;
+		/// @brief Marks an image binding that supplies no sampler of its own.
+		bool samplerless = false;
 	};
 
 	/// The complete GL binding-unit table of one pipeline.
@@ -516,8 +495,8 @@ namespace fyuu_rhi::opengl {
 	/// their kind. Pipeline-constant ranges are allocated after the resource
 	/// bindings so they can never land on a resource binding's unit.
 	BindingUnits AssignBindingUnits(
-		std::span<BindingKey const> bindings,
-		std::span<BindingKey const> constants
+	    std::span<BindingKey const> bindings,
+	    std::span<BindingKey const> constants
 	) {
 		BindingUnits result;
 		result.bindings.reserve(bindings.size());
@@ -525,15 +504,13 @@ namespace fyuu_rhi::opengl {
 		std::uint32_t next = 0u;
 		for (auto const& key : bindings) {
 			if (key.count == 0u) {
-				throw std::invalid_argument(
-					"An OpenGL binding must reserve at least one unit"
-				);
+				throw std::invalid_argument("An OpenGL binding must reserve at least one unit");
 			}
-			result.bindings.push_back(BindingUnit{ key.space, key.slot, next });
+			result.bindings.push_back(BindingUnit{key.space, key.slot, next});
 			next += key.count;
 		}
 		for (auto const& key : constants) {
-			result.constants.push_back(BindingUnit{ key.space, key.slot, next });
+			result.constants.push_back(BindingUnit{key.space, key.slot, next});
 			++next;
 		}
 		return result;
@@ -543,16 +520,13 @@ namespace fyuu_rhi::opengl {
 	/// pipeline never assigned one (e.g. the separate halves of a combined image
 	/// sampler, which GLSL never emits as resources of their own).
 	BindingUnit const* FindBindingUnit(
-		std::span<BindingUnit const> units,
-		std::uint32_t space,
-		std::uint32_t slot
+	    std::span<BindingUnit const> units,
+	    std::uint32_t space,
+	    std::uint32_t slot
 	) noexcept {
-		auto found = std::ranges::find_if(
-			units,
-			[space, slot](auto const& candidate) {
-				return candidate.space == space && candidate.slot == slot;
-			}
-		);
+		auto found = std::ranges::find_if(units, [space, slot](auto const& candidate) {
+			return candidate.space == space && candidate.slot == slot;
+		});
 		return found == units.end() ? nullptr : &*found;
 	}
 
@@ -560,14 +534,14 @@ namespace fyuu_rhi::opengl {
 	/// the pipeline assigned none, since every binding the pipeline reflects and
 	/// the resource groups are built from must have one.
 	std::uint32_t BindingUnitOf(
-		std::span<BindingUnit const> units,
-		std::uint32_t space,
-		std::uint32_t slot
+	    std::span<BindingUnit const> units,
+	    std::uint32_t space,
+	    std::uint32_t slot
 	) {
 		auto found = FindBindingUnit(units, space, slot);
 		if (!found) {
 			throw std::invalid_argument(
-				"An OpenGL pipeline has no binding unit for the requested space and slot"
+			    "An OpenGL pipeline has no binding unit for the requested space and slot"
 			);
 		}
 		return found->unit;
@@ -578,24 +552,21 @@ namespace fyuu_rhi::opengl {
 	/// image, so the shader's binding, the bound texture unit and the bound
 	/// sampler unit are all the same number and both halves must resolve to it.
 	void ShareBindingUnit(
-		std::vector<BindingUnit>& units,
-		std::uint32_t space,
-		std::uint32_t slot,
-		std::uint32_t source_space,
-		std::uint32_t source_slot
+	    std::vector<BindingUnit>& units,
+	    std::uint32_t space,
+	    std::uint32_t slot,
+	    std::uint32_t source_space,
+	    std::uint32_t source_slot
 	) {
 		auto unit = BindingUnitOf(units, source_space, source_slot);
-		auto existing = std::ranges::find_if(
-			units,
-			[space, slot](auto const& candidate) {
-				return candidate.space == space && candidate.slot == slot;
-			}
-		);
+		auto existing = std::ranges::find_if(units, [space, slot](auto const& candidate) {
+			return candidate.space == space && candidate.slot == slot;
+		});
 		if (existing != units.end()) {
 			existing->unit = unit;
 			return;
 		}
-		units.push_back(BindingUnit{ space, slot, unit });
+		units.push_back(BindingUnit{space, slot, unit});
 	}
 
 	struct Pipeline {
@@ -607,6 +578,8 @@ namespace fyuu_rhi::opengl {
 			std::uint32_t texture_space;
 			std::uint32_t sampler_slot;
 			std::uint32_t sampler_space;
+			/// @brief Marks an image binding that supplies no sampler of its own.
+			bool samplerless = false;
 		};
 
 		struct ConstantRange {
@@ -617,6 +590,12 @@ namespace fyuu_rhi::opengl {
 			std::uint32_t offset;
 			std::uint32_t size;
 			GLenum target;
+		};
+
+		/** @brief GL_EXT_mesh_shader workgroup dispatch limits; a zero total marks a non-mesh pipeline. */
+		struct MeshLimits {
+			GLuint total = 0u;
+			std::array<GLuint, 3> group_count{};
 		};
 
 		ManagedPipeline impl;
@@ -633,6 +612,8 @@ namespace fyuu_rhi::opengl {
 		/// GLSL and the scheduler both resolve through it.
 		std::vector<BindingUnit> binding_units;
 		std::vector<ConstantRange> constant_ranges;
+		/// @brief Mesh workgroup limits; stays zero for vertex pipelines.
+		MeshLimits mesh_limits{};
 	};
 
 	struct PipelineResourceGroup {
@@ -664,10 +645,7 @@ namespace fyuu_rhi::opengl {
 			std::size_t size;
 			std::uint32_t width;
 			std::uint32_t height;
-			enum class Type : std::uint8_t {
-				Buffer,
-				Texture
-			} type;
+			enum class Type : std::uint8_t { Buffer, Texture } type;
 			/// @brief Snapshot of immutable attachment defaults for asynchronous replay.
 			TextureClearValue default_clear_value{};
 		};
@@ -696,6 +674,8 @@ namespace fyuu_rhi::opengl {
 			std::span<pipeline::BindingMetadata const> bindings;
 			std::span<BindingUnit const> binding_units;
 			std::span<Pipeline::ConstantRange const> constant_ranges;
+			/// @brief Mesh workgroup limits mirrored from the pipeline for draw validation.
+			Pipeline::MeshLimits mesh_limits{};
 		};
 
 		struct GroupBindingSnapshot {
@@ -736,5 +716,5 @@ namespace fyuu_rhi::opengl {
 		std::shared_ptr<CompletionState> state;
 	};
 
-} // namespace fyuu_rhi::opengl::data
+} // namespace fyuu_rhi::opengl
 #endif // !defined(__EMSCRIPTEN__)

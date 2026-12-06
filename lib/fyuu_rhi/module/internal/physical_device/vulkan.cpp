@@ -25,10 +25,10 @@ module;
 #include <format>
 #endif // !defined(__cpp_lib_modules)
 #include <vulkan/vulkan.h>
-#if !defined(__APPLE__) && defined(__clang__) && defined(_MSVC_STL_VERSION)
-#define FYUU_RHI_USE_VULKAN_HEADER
+#if !defined(__APPLE__) && defined(FYUU_RHI_USE_VULKAN_HEADER)
 #include <vulkan/vulkan_shared.hpp>
-#endif // !defined(__APPLE__) && defined(__clang__) && defined(_MSVC_STL_VERSION)
+#undef None
+#endif // !defined(__APPLE__) && defined(FYUU_RHI_USE_VULKAN_HEADER)
 #if !defined(__APPLE__)
 #include <vma/vk_mem_alloc.h>
 #endif // !defined(__APPLE__)
@@ -104,29 +104,6 @@ namespace {
 		return queue_infos;
 	}
 
-	/// Enables one optional device extension unless it has been promoted into the
-	/// core API at the given device version. A missing extension is logged as a
-	/// warning rather than failing device creation; extensions are added on
-	/// demand and the engine degrades gracefully without them.
-	void AddOptionalExtension(
-	    std::uint32_t device_api_version,
-	    std::unordered_set<std::string_view> const& available_extensions,
-	    std::vector<char const*>& enabled_extensions,
-	    std::string_view ext_name,
-	    std::uint32_t core_version
-	) {
-		if (device_api_version >= core_version) {
-			return;
-		}
-		if (!available_extensions.contains(ext_name)) {
-			fyuu_rhi::log::Warning(
-			    std::format("Vulkan device extension '{}' is unavailable", ext_name)
-			);
-			return;
-		}
-		enabled_extensions.emplace_back(ext_name.data());
-	}
-
 	/// Enables a mandatory device extension, failing device creation when the
 	/// device does not expose it.
 	void AddMandatoryExtension(
@@ -176,6 +153,98 @@ namespace fyuu_rhi {
 		}
 	};
 
+	template <> struct GetPhysicalDeviceCapabilities<vulkan::PhysicalDevice> {
+		vulkan::PhysicalDevice const* physical_device;
+
+		PhysicalDevice::Capabilities operator()() const {
+			auto const& device = *physical_device->impl;
+			auto const& dispatcher = *physical_device->dispatcher;
+			auto const version = device.getProperties(dispatcher).apiVersion;
+			auto const extensions = device.enumerateDeviceExtensionProperties(nullptr, dispatcher);
+			auto HasExtension = [&extensions](std::string_view name) {
+				return std::ranges::any_of(extensions, [name](auto const& extension) {
+					return name == extension.extensionName.data();
+				});
+			};
+			vk::PhysicalDeviceMeshShaderFeaturesEXT mesh_features{};
+			vk::PhysicalDeviceRayTracingPipelineFeaturesKHR ray_features{};
+			vk::PhysicalDeviceAccelerationStructureFeaturesKHR acceleration_features{};
+			vk::PhysicalDeviceBufferDeviceAddressFeatures address_features{};
+			vk::PhysicalDeviceFeatures2 features{};
+			if (HasExtension(vk::EXTMeshShaderExtensionName) &&
+			    (version >= vk::ApiVersion12 ||
+			     (version >= vk::ApiVersion11 && HasExtension(vk::KHRSpirv14ExtensionName) &&
+			      HasExtension(vk::KHRShaderFloatControlsExtensionName)))) {
+				features.pNext = &mesh_features;
+			}
+			if (version >= vk::ApiVersion12 &&
+			    HasExtension(vk::KHRAccelerationStructureExtensionName) &&
+			    HasExtension(vk::KHRDeferredHostOperationsExtensionName)) {
+				acceleration_features.pNext = features.pNext;
+				address_features.pNext = &acceleration_features;
+				features.pNext = &address_features;
+				if (HasExtension(vk::KHRRayTracingPipelineExtensionName)) {
+					ray_features.pNext = features.pNext;
+					features.pNext = &ray_features;
+				}
+			}
+			if (!features.pNext) {
+				return {};
+			}
+			device.getFeatures2(&features, dispatcher);
+			bool const mesh = mesh_features.meshShader == vk::True;
+			return {
+			    .mesh_shader = mesh,
+			    .task_shader = mesh && mesh_features.taskShader == vk::True,
+			    .ray_tracing_pipeline =
+			        ray_features.rayTracingPipeline && address_features.bufferDeviceAddress,
+			    .acceleration_structure = acceleration_features.accelerationStructure &&
+			        address_features.bufferDeviceAddress
+			};
+		}
+	};
+
+	template <> struct GetPhysicalDeviceMeshShaderLimits<vulkan::PhysicalDevice> {
+		vulkan::PhysicalDevice const* physical_device;
+
+		std::optional<PhysicalDevice::MeshShaderLimits> operator()() const {
+			auto const capabilities =
+			    GetPhysicalDeviceCapabilities<vulkan::PhysicalDevice>{physical_device}();
+			if (!capabilities.mesh_shader) {
+				return std::nullopt;
+			}
+			vk::PhysicalDeviceMeshShaderPropertiesEXT mesh;
+			vk::PhysicalDeviceProperties2 properties;
+			properties.pNext = &mesh;
+			physical_device->impl->getProperties2(&properties, *physical_device->dispatcher);
+			PhysicalDevice::MeshShaderLimits result;
+			result.work_group = {
+			    mesh.maxMeshWorkGroupInvocations,
+			    {mesh.maxMeshWorkGroupSize[0],
+				 mesh.maxMeshWorkGroupSize[1],
+				 mesh.maxMeshWorkGroupSize[2]},
+			    mesh.maxMeshSharedMemorySize
+			};
+			result.max_output_vertices = mesh.maxMeshOutputVertices;
+			result.max_output_primitives = mesh.maxMeshOutputPrimitives;
+			result.max_output_memory_size = mesh.maxMeshOutputMemorySize;
+			result.max_payload_and_shared_memory_size = mesh.maxMeshPayloadAndSharedMemorySize;
+			result.max_payload_and_output_memory_size = mesh.maxMeshPayloadAndOutputMemorySize;
+			if (capabilities.task_shader) {
+				result.task = PhysicalDevice::TaskShaderLimits{
+				    {mesh.maxTaskWorkGroupInvocations,
+					 {mesh.maxTaskWorkGroupSize[0],
+					  mesh.maxTaskWorkGroupSize[1],
+					  mesh.maxTaskWorkGroupSize[2]},
+					 mesh.maxTaskSharedMemorySize},
+				    mesh.maxTaskPayloadSize,
+				    mesh.maxTaskPayloadAndSharedMemorySize
+				};
+			}
+			return result;
+		}
+	};
+
 	template <> struct CreateLogicalDevice<vulkan::PhysicalDevice> {
 		vulkan::PhysicalDevice const* physical_device;
 
@@ -202,6 +271,30 @@ namespace fyuu_rhi {
 			    physical_device->impl->getProperties(*(physical_device->dispatcher));
 			auto const device_version = properties.apiVersion;
 			std::vector<char const*> enabled_extensions;
+
+			/// Enables one optional device extension unless core already provides it.
+			/// A missing extension is reported through the owning instance's log.
+			auto const AddOptionalExtension = [log = physical_device->log](
+			                                      std::uint32_t device_api_version,
+			                                      std::unordered_set<std::string_view> const&
+			                                          available_extensions,
+			                                      std::vector<char const*>& enabled_extensions,
+			                                      std::string_view ext_name,
+			                                      std::uint32_t core_version
+			                                  ) {
+				if (device_api_version >= core_version) {
+					return;
+				}
+				if (!available_extensions.contains(ext_name)) {
+					if (log) {
+						log->Warning(
+						    std::format("Vulkan device extension '{}' is unavailable", ext_name)
+						);
+					}
+					return;
+				}
+				enabled_extensions.emplace_back(ext_name.data());
+			};
 
 			// Presentation is the core workload; a device without swapchain fails here.
 			AddMandatoryExtension(
@@ -300,7 +393,8 @@ namespace fyuu_rhi {
 
 			// Swapchain / present chain; the instance-gated extensions only when the
 			// matching instance extension was actually enabled.
-			if (std::ranges::contains(physical_device->enabled_instance_extensions,
+			if (std::ranges::contains(
+			        physical_device->enabled_instance_extensions,
 			        vk::EXTSurfaceMaintenance1ExtensionName
 			    )) {
 				AddOptionalExtension(
@@ -327,7 +421,8 @@ namespace fyuu_rhi {
 				    (std::numeric_limits<std::uint32_t>::max)()
 				);
 			}
-			if (std::ranges::contains(physical_device->enabled_instance_extensions,
+			if (std::ranges::contains(
+			        physical_device->enabled_instance_extensions,
 			        vk::KHRGetSurfaceCapabilities2ExtensionName
 			    )) {
 				AddOptionalExtension(
@@ -379,34 +474,54 @@ namespace fyuu_rhi {
 			 * Vulkan 1.1 supplies its multiview and maintenance2 prerequisites.
 			 */
 			if (device_version >= vk::ApiVersion11 &&
-				supported_extensions.contains(vk::KHRFragmentShadingRateExtensionName)) {
+			    supported_extensions.contains(vk::KHRFragmentShadingRateExtensionName)) {
 				AddOptionalExtension(
-					device_version,
-					supported_extensions,
-					enabled_extensions,
-					vk::KHRCreateRenderpass2ExtensionName,
-					vk::ApiVersion12
+				    device_version,
+				    supported_extensions,
+				    enabled_extensions,
+				    vk::KHRCreateRenderpass2ExtensionName,
+				    vk::ApiVersion12
 				);
 				if (device_version >= vk::ApiVersion12 ||
-					supported_extensions.contains(vk::KHRCreateRenderpass2ExtensionName)) {
+				    supported_extensions.contains(vk::KHRCreateRenderpass2ExtensionName)) {
 					AddOptionalExtension(
-						device_version,
-						supported_extensions,
-						enabled_extensions,
-						vk::KHRFragmentShadingRateExtensionName,
-						(std::numeric_limits<std::uint32_t>::max)()
+					    device_version,
+					    supported_extensions,
+					    enabled_extensions,
+					    vk::KHRFragmentShadingRateExtensionName,
+					    (std::numeric_limits<std::uint32_t>::max)()
 					);
 				}
 			}
 
-			/// @brief Mesh shaders are enabled through EXT_mesh_shader, not a core promotion.
-			AddOptionalExtension(
-			    device_version,
-			    supported_extensions,
-			    enabled_extensions,
-			    vk::EXTMeshShaderExtensionName,
-			    (std::numeric_limits<std::uint32_t>::max)()
-			);
+			/// @brief Vulkan 1.1 needs the SPIR-V 1.4 extensions explicitly for mesh shaders.
+			if (supported_extensions.contains(vk::EXTMeshShaderExtensionName) &&
+			    (device_version >= vk::ApiVersion12 ||
+			     (device_version >= vk::ApiVersion11 &&
+			      supported_extensions.contains(vk::KHRSpirv14ExtensionName) &&
+			      supported_extensions.contains(vk::KHRShaderFloatControlsExtensionName)))) {
+				AddOptionalExtension(
+				    device_version,
+				    supported_extensions,
+				    enabled_extensions,
+				    vk::KHRShaderFloatControlsExtensionName,
+				    vk::ApiVersion12
+				);
+				AddOptionalExtension(
+				    device_version,
+				    supported_extensions,
+				    enabled_extensions,
+				    vk::KHRSpirv14ExtensionName,
+				    vk::ApiVersion12
+				);
+				AddOptionalExtension(
+				    device_version,
+				    supported_extensions,
+				    enabled_extensions,
+				    vk::EXTMeshShaderExtensionName,
+				    (std::numeric_limits<std::uint32_t>::max)()
+				);
+			}
 
 			// Memory management: budget queries drive the allocator and priority hints
 			// order eviction (VMA consumes the budget extension when available).
@@ -678,10 +793,10 @@ namespace fyuu_rhi {
 			);
 			vk::PhysicalDeviceFragmentShadingRateFeaturesKHR fragment_shading_rate;
 			AddFeature(
-				fragment_shading_rate,
-				IsDeviceExtensionEnabled(vk::KHRFragmentShadingRateExtensionName),
-				vk::StructureType::ePhysicalDeviceFragmentShadingRateFeaturesKHR,
-				&fragment_shading_rate.primitiveFragmentShadingRate
+			    fragment_shading_rate,
+			    IsDeviceExtensionEnabled(vk::KHRFragmentShadingRateExtensionName),
+			    vk::StructureType::ePhysicalDeviceFragmentShadingRateFeaturesKHR,
+			    &fragment_shading_rate.primitiveFragmentShadingRate
 			);
 			vk::PhysicalDeviceMeshShaderFeaturesEXT mesh_shader{vk::True};
 			AddFeature(
@@ -827,6 +942,12 @@ namespace fyuu_rhi {
 			        VMA_ALLOCATOR_CREATE_EXT_MEMORY_BUDGET_BIT :
 			        0
 			);
+			if (std::ranges::contains(
+			        enabled_features,
+			        vk::StructureType::ePhysicalDeviceBufferDeviceAddressFeatures
+			    )) {
+				allocator_info.flags |= VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT;
+			}
 			allocator_info.vulkanApiVersion = device_version;
 			allocator_info.physicalDevice = *physical_device->impl;
 			allocator_info.device = *device;
@@ -839,10 +960,16 @@ namespace fyuu_rhi {
 			    !allocator_impl) {
 				throw std::runtime_error("Failed to create the VMA allocator");
 			}
-			vulkan::MemoryAllocator memory_allocator(device, allocator_impl);
+			vulkan::MemoryAllocator memory_allocator(
+			    device,
+			    allocator_impl,
+			    physical_device->log
+			);
 
 			return MakeLogicalDevice(
 			    vulkan::LogicalDevice{
+			        physical_device->log,
+			        physical_device->cache,
 			        physical_device->impl,
 			        std::move(queue_alloc),
 			        std::move(device),

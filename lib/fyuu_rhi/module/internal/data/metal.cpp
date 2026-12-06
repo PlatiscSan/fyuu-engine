@@ -28,19 +28,33 @@ module fyuu_rhi:metal_data;
 #if defined(__cpp_lib_modules)
 import std;
 #endif // defined(__cpp_lib_modules)
+import :cache;
+import :log;
 import :pipeline;
 import :resource;
 
 namespace fyuu_rhi::metal {
 
 	struct Instance {
+		/// @brief Diagnostics; declared first so it outlives every member that reports through it.
+		fyuu_rhi::log::LoggerHandle log;
+		/// @brief Cache; declared first so it outlives every member that uses it.
+		cache::CacheHandle cache;
 	};
 
 	struct PhysicalDevice {
+		/// @brief Diagnostics borrowed from the owning instance.
+		fyuu_rhi::log::Logger* log = nullptr;
+		/// @brief Cache borrowed from the owning instance.
+		cache::Cache* cache = nullptr;
 		NS::SharedPtr<MTL::Device> impl;
 	};
 
 	struct LogicalDevice {
+		/// @brief Diagnostics borrowed from the owning instance; outlives the completion handlers.
+		fyuu_rhi::log::Logger* log = nullptr;
+		/// @brief Cache borrowed from the owning instance.
+		cache::Cache* cache = nullptr;
 		NS::SharedPtr<MTL::Device> impl;
 	};
 

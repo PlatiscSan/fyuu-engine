@@ -179,7 +179,7 @@ namespace fyuu_rhi::webgpu {
 		            texture.GetDepthOrArrayLayers()
 		};
 		wgpu::Limits limits;
-		if (!device.GetLimits(&limits) || buffer.size > limits.maxBufferSize) {
+		if (device.GetLimits(&limits) == wgpu::Status::Error || buffer.size > limits.maxBufferSize) {
 			throw std::length_error("BC block storage exceeds WebGPU buffer limits");
 		}
 		if (software) {
@@ -540,7 +540,7 @@ fn rgb565(value: u32) -> vec3u {
 			 */
 			wgpu::AdapterInfo adapter_info;
 			values[2] = 0u;
-			if (device.GetAdapterInfo(&adapter_info)) {
+			if (device.GetAdapterInfo(&adapter_info) != wgpu::Status::Error) {
 				switch (adapter_info.vendorID) {
 					case 0x10deu:
 						values[2] = 1u;

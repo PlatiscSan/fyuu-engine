@@ -23,10 +23,9 @@ module;
 #include <format>
 #endif // !defined(__cpp_lib_modules)
 #include <vulkan/vulkan.h>
-#if !defined(__APPLE__) && defined(__clang__) && defined(_MSVC_STL_VERSION)
-#define FYUU_RHI_USE_VULKAN_HEADER
+#if !defined(__APPLE__) && defined(FYUU_RHI_USE_VULKAN_HEADER)
 #include <vulkan/vulkan_shared.hpp>
-#endif // !defined(__APPLE__) && defined(__clang__) && defined(_MSVC_STL_VERSION)
+#endif // !defined(__APPLE__) && defined(FYUU_RHI_USE_VULKAN_HEADER)
 
 #endif // !defined(__EMSCRIPTEN__)
 
@@ -54,7 +53,7 @@ namespace {
 	    vk::DebugUtilsMessageSeverityFlagBitsEXT severity,
 	    vk::DebugUtilsMessageTypeFlagsEXT types,
 	    vk::DebugUtilsMessengerCallbackDataEXT const* callback_data,
-	    void*
+	    void* user_data
 	) noexcept {
 		try {
 			auto message = std::format(
@@ -66,17 +65,23 @@ namespace {
 			    callback_data->messageIdNumber,
 			    callback_data->pMessage ? callback_data->pMessage : ""
 			);
+			auto* logger = static_cast<fyuu_rhi::log::Logger*>(user_data);
+			if (!logger) {
+				return vk::False;
+			}
 			if (severity == vk::DebugUtilsMessageSeverityFlagBitsEXT::eError) {
-				fyuu_rhi::log::Error(message);
+				logger->Error(message);
 			} else if (severity == vk::DebugUtilsMessageSeverityFlagBitsEXT::eWarning) {
-				fyuu_rhi::log::Warning(message);
+				logger->Warning(message);
 			} else if (severity == vk::DebugUtilsMessageSeverityFlagBitsEXT::eInfo) {
-				fyuu_rhi::log::Info(message);
+				logger->Info(message);
 			} else {
-				fyuu_rhi::log::Debug(message);
+				logger->Debug(message);
 			}
 		} catch (...) {
-			fyuu_rhi::log::Error("Failed to format a Vulkan debug message");
+			if (auto* logger = static_cast<fyuu_rhi::log::Logger*>(user_data)) {
+				logger->Error("Failed to format a Vulkan debug message");
+			}
 		}
 		return vk::False;
 	}
@@ -84,12 +89,13 @@ namespace {
 	bool AddLayer(
 	    std::unordered_set<std::string_view> const& available_layers,
 	    std::vector<char const*>& enabled_layers,
+	    fyuu_rhi::log::Logger* log,
 	    std::string_view layer_name
 	) {
 		if (!available_layers.contains(layer_name)) {
-			fyuu_rhi::log::Warning(
-			    std::format("Vulkan instance layer '{}' is unavailable", layer_name)
-			);
+			if (log) {
+				log->Warning(std::format("Vulkan instance layer '{}' is unavailable", layer_name));
+			}
 			return false;
 		}
 		enabled_layers.emplace_back(layer_name.data());
@@ -101,15 +107,16 @@ namespace {
 	    std::unordered_set<std::string_view> const& available_extensions,
 	    std::vector<char const*>& enabled_extensions,
 	    std::string_view ext_name,
-	    std::uint32_t supported_vk_inst
+	    std::uint32_t supported_vk_inst,
+	    fyuu_rhi::log::Logger* log
 	) {
 		if (vk_inst_ver >= supported_vk_inst) {
 			return;
 		}
 		if (!available_extensions.contains(ext_name)) {
-			fyuu_rhi::log::Warning(
-			    std::format("Optional Vulkan instance extension '{}' is unavailable", ext_name)
-			);
+			if (log) {
+				log->Warning(std::format("Optional Vulkan instance extension '{}' is unavailable", ext_name));
+			}
 			return;
 		}
 		enabled_extensions.emplace_back(ext_name.data());
@@ -160,7 +167,14 @@ namespace {
 
 namespace fyuu_rhi {
 	template <> struct CreateInstance<vulkan::Instance> {
-		vulkan::Instance operator()() const {
+		/// @brief Diagnostics handed over to the created instance.
+		fyuu_rhi::log::LoggerHandle log_handle;
+		/// @brief Cache handed over to the created instance.
+		fyuu_rhi::cache::CacheHandle cache_handle;
+
+		vulkan::Instance operator()() {
+			auto* log = log_handle.get();
+			auto* cache = cache_handle.get();
 
 			static std::once_flag dispatcher_once;
 			std::call_once(
@@ -202,7 +216,7 @@ namespace fyuu_rhi {
 			                        }) |
 			    std::ranges::to<std::unordered_set>();
 			validation_layer_enabled =
-			    AddLayer(supported_layers, enabled_layers, "VK_LAYER_KHRONOS_validation");
+			    AddLayer(supported_layers, enabled_layers, log, "VK_LAYER_KHRONOS_validation");
 #endif // !defined(NDEBUG)
 			AddMandatoryExtension(supported_extensions, enabled_extensions);
 			AddOptionalExtension(
@@ -210,14 +224,16 @@ namespace fyuu_rhi {
 			    supported_extensions,
 			    enabled_extensions,
 			    vk::KHRGetPhysicalDeviceProperties2ExtensionName,
-			    vk::ApiVersion11
+			    vk::ApiVersion11,
+			    log
 			);
 			AddOptionalExtension(
 			    vk_inst_ver,
 			    supported_extensions,
 			    enabled_extensions,
 			    vk::KHRGetSurfaceCapabilities2ExtensionName,
-			    (std::numeric_limits<std::uint32_t>::max)()
+			    (std::numeric_limits<std::uint32_t>::max)(),
+			    log
 			);
 			if (supported_extensions.contains(vk::KHRGetSurfaceCapabilities2ExtensionName)) {
 				AddOptionalExtension(
@@ -227,7 +243,8 @@ namespace fyuu_rhi {
 				    supported_extensions.contains(vk::KHRSurfaceMaintenance1ExtensionName) ?
 				        vk::KHRSurfaceMaintenance1ExtensionName :
 				        vk::EXTSurfaceMaintenance1ExtensionName,
-				    (std::numeric_limits<std::uint32_t>::max)()
+				    (std::numeric_limits<std::uint32_t>::max)(),
+				    log
 				);
 			}
 			AddOptionalExtension(
@@ -235,7 +252,8 @@ namespace fyuu_rhi {
 			    supported_extensions,
 			    enabled_extensions,
 			    vk::EXTSwapchainColorSpaceExtensionName,
-			    (std::numeric_limits<std::uint32_t>::max)()
+			    (std::numeric_limits<std::uint32_t>::max)(),
+			    log
 			);
 #if !defined(NDEBUG)
 			AddOptionalExtension(
@@ -243,7 +261,8 @@ namespace fyuu_rhi {
 			    supported_extensions,
 			    enabled_extensions,
 			    vk::EXTDebugUtilsExtensionName,
-			    (std::numeric_limits<std::uint32_t>::max)()
+			    (std::numeric_limits<std::uint32_t>::max)(),
+			    log
 			);
 			debug_utils_enabled = supported_extensions.contains(vk::EXTDebugUtilsExtensionName);
 #endif // !defined(NDEBUG)
@@ -288,17 +307,17 @@ namespace fyuu_rhi {
 				);
 			}
 
-			auto app_version = ApplicationVersion();
-			auto engine_version = EngineVersion();
+			auto const& app_version = cache->application_version;
+			auto const& engine_version = cache->engine_version;
 			vk::ApplicationInfo application_info{
-			    ApplicationName().data(),
+			    cache->application_name.c_str(),
 			    vk::makeApiVersion(
 			        app_version.variant,
 			        app_version.major,
 			        app_version.minor,
 			        app_version.patch
 			    ),
-			    EngineName().data(),
+			    cache->engine_name.c_str(),
 			    vk::makeApiVersion(
 			        engine_version.variant,
 			        engine_version.major,
@@ -374,6 +393,8 @@ namespace fyuu_rhi {
 			    std::ranges::to<std::unordered_set>();
 
 			return vulkan::Instance{
+			    .log = std::move(log_handle),
+			    .cache = std::move(cache_handle),
 			    .enabled_extensions = std::move(stored_extensions),
 			    .enabled_layers = std::move(stored_layers),
 			    .dispatcher = std::move(shared_dispatcher),
@@ -391,6 +412,8 @@ namespace fyuu_rhi {
 			return native_devices | std::views::transform([this](vk::PhysicalDevice native) {
 				       return MakePhysicalDevice(
 				           vulkan::PhysicalDevice{
+				               instance->log.get(),
+				               instance->cache.get(),
 				               vk::SharedPhysicalDevice(native, instance->impl),
 				               instance->dispatcher,
 				               {instance->enabled_extensions.begin(), instance->enabled_extensions.end()}

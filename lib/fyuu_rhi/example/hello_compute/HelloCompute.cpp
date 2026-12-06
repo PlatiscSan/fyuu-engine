@@ -1,0 +1,190 @@
+#include <version>
+#if !defined(__cpp_lib_modules)
+#include <exception>
+#include <memory>
+#include <stdexcept>
+#include <utility>
+
+#include <algorithm>
+#include <iterator>
+
+#include <string>
+#endif // !defined(__cpp_lib_modules)
+
+#include <cstdio>
+
+#if !defined(__cpp_lib_modules)
+#include <cstdint>
+
+#include <array>
+
+#include <future>
+
+#include <string_view>
+
+#include <print>
+#endif // !defined(__cpp_lib_modules)
+
+#include <SDL3/SDL.h>
+#include <SDL3/SDL_main.h>
+#include <boost/scope/scope_exit.hpp>
+
+#if defined(__cpp_lib_modules)
+import std;
+#endif // defined(__cpp_lib_modules)
+import fyuu_rhi;
+import fyuu_rhi_example_window;
+
+namespace {
+	constexpr unsigned char s_shader_bytes[]{
+#if defined(FYUU_RHI_EXAMPLE_SHADER_BYTES)
+	    FYUU_RHI_EXAMPLE_SHADER_BYTES
+#else
+#embed "hello_compute.slang"
+#endif // defined(FYUU_RHI_EXAMPLE_SHADER_BYTES)
+	};
+
+	/** @brief Returns the submitted resources or an error to the window thread. */
+	struct Receiver {
+		std::promise<fyuu_rhi::execution::CommandGraphResources> completion;
+
+		struct Environment {};
+
+		Environment get_env() const noexcept {
+			return {};
+		}
+
+		void RecoverBindings(fyuu_rhi::execution::CommandGraphResources&&) noexcept {
+		}
+
+		void set_value(fyuu_rhi::execution::CommandGraphResources&& resources) && noexcept {
+			completion.set_value(std::move(resources));
+		}
+
+		void set_error(std::exception_ptr error) && noexcept {
+			completion.set_exception(std::move(error));
+		}
+
+		void set_stopped() && noexcept {
+			completion.set_exception(std::make_exception_ptr(std::runtime_error("Dispatch stopped")));
+		}
+	};
+} // namespace
+
+int main(int argc, char** argv) try {
+	using namespace fyuu_rhi;
+	using namespace fyuu_rhi::execution;
+
+	auto const available = EnumerateBackends();
+	auto backend = available.front();
+	if (argc > 1) {
+		constexpr std::pair<std::string_view, Backend> names[]{
+		    {"d3d12", Backend::DirectX12},
+		    {"vulkan", Backend::Vulkan},
+		    {"opengl", Backend::OpenGL},
+		    {"metal", Backend::Metal},
+		    {"webgpu", Backend::WebGPU}
+		};
+		std::string_view const requested(argv[1]);
+		auto const selected = std::ranges::find_if(names, [requested](auto const& entry) {
+			return entry.first == requested;
+		});
+		if (argc != 2 || selected == std::end(names) ||
+		    !std::ranges::contains(available, selected->second)) {
+			std::println(stderr, "Usage: FyuuRHIHelloCompute [d3d12|vulkan|opengl|metal|webgpu]");
+			return 1;
+		}
+		backend = selected->second;
+	}
+
+	if (!SDL_Init(SDL_INIT_VIDEO)) {
+		throw std::runtime_error(SDL_GetError());
+	}
+	boost::scope::scope_exit QuitSDL{[]() noexcept {
+		SDL_Quit();
+	}};
+	std::unique_ptr<SDL_Window, decltype(&SDL_DestroyWindow)> window(
+	    SDL_CreateWindow("FyuuRHI Hello Compute", 900, 620, s_example_window_flags),
+	    SDL_DestroyWindow
+	);
+	if (!window) {
+		throw std::runtime_error(SDL_GetError());
+	}
+
+	auto target = CreateExamplePresentationTarget(window.get());
+	int pixel_width = 0, pixel_height = 0;
+	if (!SDL_GetWindowSizeInPixels(window.get(), &pixel_width, &pixel_height) ||
+	    pixel_width <= 0 || pixel_height <= 0) {
+		throw std::runtime_error("SDL window has no drawable pixels");
+	}
+	auto const width = static_cast<std::uint32_t>(pixel_width);
+	auto const height = static_cast<std::uint32_t>(pixel_height);
+
+	Instance instance(backend, {.application_name = "HelloCompute", .engine_name = "FyuuRHI"});
+	auto adapters = instance.EnumeratePhysicalDevices();
+	auto device = adapters.BestPerformance().CreateLogicalDevice();
+	auto scheduler = device.CreateScheduler();
+
+	using Program = pipeline::SlangPipelineProgramDescriptor;
+	std::array const modules{Program::Module{
+	    .name = "hello_compute",
+	    .source = std::string(reinterpret_cast<char const*>(s_shader_bytes), sizeof(s_shader_bytes))
+	}};
+	std::array const entries{Program::EntryPoint{"computeMain", pipeline::Stage::Compute}};
+	constexpr std::uint32_t tile_size = 8u;
+	std::array const macros{Program::Macro{"COMPUTE_TILE_SIZE", std::to_string(tile_size)}};
+	auto pipeline = device.CreateComputePipeline({
+	    .program = {.modules = modules, .entry_points = entries, .macros = macros}
+	});
+
+	using enum ResourceFlagBits;
+	ResourceFlags const output_flags{
+	    DeviceLocal, Texture2D, TextureView2D, TextureViewAspectAll, Sample1,
+	    R8G8B8A8Unorm, StorageBinding, CopySRC
+	};
+	auto output = device.CreateTexture(width, height, 1u, 1u, output_flags);
+	auto output_view = output.CreateTextureView(0u, 1u, 0u, 1u, output_flags);
+	std::array const bindings{
+	    pipeline::ResourceBinding{.slot = 0u, .value = pipeline::BindingValue::FromView(output_view)}
+	};
+	auto resource_group = pipeline.CreatePipelineResourceGroup(0u, bindings);
+
+	auto graph = scheduler.schedule();
+	auto const output_slot = graph.RegisterResource();
+	auto const pipeline_slot = graph.RegisterPipeline();
+	auto const group_slot = graph.RegisterResourceGroup();
+
+	auto compute = graph.CreateNode(QueueType::Compute);
+	compute.Access({output_slot, AccessMode::Write, ResourceUsage::Storage, {}})
+	    .Record(BindPipeline{pipeline_slot})
+	    .Record(BindResourceGroup{.group = group_slot})
+	    .Record(Dispatch{
+	        .group_count_x = (width + tile_size - 1u) / tile_size,
+	        .group_count_y = (height + tile_size - 1u) / tile_size
+	    });
+	graph.CreateNode(QueueType::Present, compute)
+	    .Access({output_slot, AccessMode::Read, ResourceUsage::PresentationSource, {}})
+	    .Record(Present{.source = output_slot});
+
+	Receiver receiver;
+	auto completion = receiver.completion.get_future();
+	auto operation = std::move(graph).connect(std::move(receiver));
+	operation.BindResource(output_slot, std::move(output));
+	operation.BindPipeline(pipeline_slot, std::move(pipeline));
+	operation.BindResourceGroup(group_slot, std::move(resource_group));
+	operation.SetPresentationTarget(target.handle);
+	operation.start();
+	auto frame = completion.get();
+
+	SDL_Event event;
+	while (SDL_WaitEvent(&event)) {
+		if (event.type == SDL_EVENT_QUIT || event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED ||
+		    (event.type == SDL_EVENT_KEY_DOWN && event.key.scancode == SDL_SCANCODE_ESCAPE)) {
+			return 0;
+		}
+	}
+	throw std::runtime_error(SDL_GetError());
+} catch (std::exception const& error) {
+	std::println(stderr, "FyuuRHIHelloCompute: {}", error.what());
+	return 1;
+}

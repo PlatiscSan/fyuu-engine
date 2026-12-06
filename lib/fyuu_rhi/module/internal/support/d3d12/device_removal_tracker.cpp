@@ -34,7 +34,7 @@ namespace {
 	    D3D12_MESSAGE_SEVERITY severity,
 	    D3D12_MESSAGE_ID identifier,
 	    LPCSTR description,
-	    void*
+	    void* user_data
 	) {
 		auto message = std::format(
 		    "D3D12[category={}, id={}]: {}",
@@ -42,34 +42,46 @@ namespace {
 		    static_cast<std::uint32_t>(identifier),
 		    description ? description : ""
 		);
-		switch (severity) {
-			case D3D12_MESSAGE_SEVERITY_CORRUPTION:
-				fyuu_rhi::log::Fatal(message);
-				break;
-			case D3D12_MESSAGE_SEVERITY_ERROR:
-				fyuu_rhi::log::Error(message);
-				break;
-			case D3D12_MESSAGE_SEVERITY_WARNING:
-				fyuu_rhi::log::Warning(message);
-				break;
-			case D3D12_MESSAGE_SEVERITY_INFO:
-				fyuu_rhi::log::Info(message);
-				break;
-			case D3D12_MESSAGE_SEVERITY_MESSAGE:
-				fyuu_rhi::log::Debug(message);
-				break;
+		auto* slot = static_cast<fyuu_rhi::log::Logger const*>(user_data);
+		if (slot) {
+			switch (severity) {
+				case D3D12_MESSAGE_SEVERITY_CORRUPTION:
+					slot->Fatal(message);
+					break;
+				case D3D12_MESSAGE_SEVERITY_ERROR:
+					slot->Error(message);
+					break;
+				case D3D12_MESSAGE_SEVERITY_WARNING:
+					slot->Warning(message);
+					break;
+				case D3D12_MESSAGE_SEVERITY_INFO:
+					slot->Info(message);
+					break;
+				case D3D12_MESSAGE_SEVERITY_MESSAGE:
+					slot->Debug(message);
+					break;
+			}
 		}
 	}
 
-	void LogBreadcrumbs(ID3D12DeviceRemovedExtendedData* dred) noexcept {
+	/** @brief Emits one record for @p log_handle through the registered slot. */
+	void WriteLog(void* log_handle, fyuu_rhi::log::Level level, std::string_view message) noexcept {
+		fyuu_rhi::log::WriteLogger(log_handle, level, message);
+	}
+
+	void LogBreadcrumbs(ID3D12DeviceRemovedExtendedData* dred, void* log_handle) noexcept {
 		D3D12_DRED_AUTO_BREADCRUMBS_OUTPUT output{};
 		if (FAILED(dred->GetAutoBreadcrumbsOutput(&output))) {
-			fyuu_rhi::log::Error("D3D12 DRED failed to query automatic breadcrumbs");
+			WriteLog(
+			    log_handle, fyuu_rhi::log::Level::Error,
+			    "D3D12 DRED failed to query automatic breadcrumbs"
+			);
 			return;
 		}
 		for (auto node = output.pHeadAutoBreadcrumbNode; node; node = node->pNext) {
 			auto completed = node->pLastBreadcrumbValue ? *node->pLastBreadcrumbValue : 0u;
-			fyuu_rhi::log::Fatal(
+			WriteLog(
+			    log_handle, fyuu_rhi::log::Level::Fatal,
 			    std::format(
 			        "D3D12 DRED breadcrumb: queue='{}', list='{}', completed={}/{}",
 			        node->pCommandQueueDebugNameA ? node->pCommandQueueDebugNameA : "[unnamed]",
@@ -79,7 +91,8 @@ namespace {
 			    )
 			);
 			if (node->pCommandHistory && completed < node->BreadcrumbCount) {
-				fyuu_rhi::log::Fatal(
+				WriteLog(
+				    log_handle, fyuu_rhi::log::Level::Fatal,
 				    std::format(
 				        "D3D12 DRED failing operation: {}",
 				        static_cast<std::uint32_t>(node->pCommandHistory[completed])
@@ -91,10 +104,12 @@ namespace {
 
 	void LogAllocations(
 	    std::string_view label,
-	    D3D12_DRED_ALLOCATION_NODE const* allocation
+	    D3D12_DRED_ALLOCATION_NODE const* allocation,
+	    void* log_handle
 	) noexcept {
 		for (auto node = allocation; node; node = node->pNext) {
-			fyuu_rhi::log::Fatal(
+			WriteLog(
+			    log_handle, fyuu_rhi::log::Level::Fatal,
 			    std::format(
 			        "D3D12 DRED {} allocation: name='{}', type={}",
 			        label,
@@ -105,17 +120,18 @@ namespace {
 		}
 	}
 
-	void LogPageFault(ID3D12DeviceRemovedExtendedData* dred) noexcept {
+	void LogPageFault(ID3D12DeviceRemovedExtendedData* dred, void* log_handle) noexcept {
 		D3D12_DRED_PAGE_FAULT_OUTPUT output{};
 		if (FAILED(dred->GetPageFaultAllocationOutput(&output))) {
-			fyuu_rhi::log::Error("D3D12 DRED failed to query page-fault data");
+			WriteLog(log_handle, fyuu_rhi::log::Level::Error, "D3D12 DRED failed to query page-fault data");
 			return;
 		}
-		fyuu_rhi::log::Fatal(
+		WriteLog(
+		    log_handle, fyuu_rhi::log::Level::Fatal,
 		    std::format("D3D12 DRED page fault at GPU virtual address 0x{:X}", output.PageFaultVA)
 		);
-		LogAllocations("existing", output.pHeadExistingAllocationNode);
-		LogAllocations("recently freed", output.pHeadRecentFreedAllocationNode);
+		LogAllocations("existing", output.pHeadExistingAllocationNode, log_handle);
+		LogAllocations("recently freed", output.pHeadRecentFreedAllocationNode, log_handle);
 	}
 
 	/// Names the removal reason and dumps what the DRED settings captured.
@@ -123,12 +139,13 @@ namespace {
 	/// Called by whichever path detected the removal, in the order the D3D12
 	/// documentation prescribes: detection first, diagnosis second. DRED reports
 	/// nothing on its own, so nothing here participates in detecting a removal.
-	void LogDeviceRemoval(ID3D12Device* device) noexcept {
+	void LogDeviceRemoval(ID3D12Device* device, void* log_handle) noexcept {
 		auto reason = device->GetDeviceRemovedReason();
 		if (reason == S_OK) {
 			return;
 		}
-		fyuu_rhi::log::Fatal(
+		WriteLog(
+		    log_handle, fyuu_rhi::log::Level::Fatal,
 		    std::format(
 		        "D3D12 device removed with HRESULT 0x{:08X}",
 		        static_cast<std::uint32_t>(reason)
@@ -136,28 +153,35 @@ namespace {
 		);
 		Microsoft::WRL::ComPtr<ID3D12DeviceRemovedExtendedData> dred;
 		if (FAILED(device->QueryInterface(IID_PPV_ARGS(&dred)))) {
-			fyuu_rhi::log::Error("D3D12 DRED is unavailable for the removed device");
+			WriteLog(
+			    log_handle, fyuu_rhi::log::Level::Error,
+			    "D3D12 DRED is unavailable for the removed device"
+			);
 			return;
 		}
-		LogBreadcrumbs(dred.Get());
-		LogPageFault(dred.Get());
+		LogBreadcrumbs(dred.Get(), log_handle);
+		LogPageFault(dred.Get(), log_handle);
 	}
 
 	Microsoft::WRL::ComPtr<ID3D12InfoQueue1> AsInfoQueue(
 	    Microsoft::WRL::ComPtr<ID3D12Device> const& device,
-	    bool log = true
+	    void* log_handle
 	) noexcept {
 		Microsoft::WRL::ComPtr<ID3D12InfoQueue1> result;
 #if !defined(NDEBUG)
-		if (FAILED(device.As(&result)) && log) {
-			fyuu_rhi::log::Warning("D3D12 debug-message logging is unavailable");
+		if (FAILED(device.As(&result))) {
+			WriteLog(
+			    log_handle, fyuu_rhi::log::Level::Warning,
+			    "D3D12 debug-message logging is unavailable"
+			);
 		}
 #endif // !defined(NDEBUG)
 		return result;
 	}
 
 	DWORD RegisterMessageCallback(
-	    Microsoft::WRL::ComPtr<ID3D12InfoQueue1> const& info_queue
+	    Microsoft::WRL::ComPtr<ID3D12InfoQueue1> const& info_queue,
+	    void* log_handle
 	) noexcept {
 		if (!info_queue) {
 			return 0u;
@@ -166,10 +190,13 @@ namespace {
 		if (FAILED(info_queue->RegisterMessageCallback(
 		        LogD3D12Message,
 		        D3D12_MESSAGE_CALLBACK_FLAG_NONE,
-		        nullptr,
+		        log_handle,
 		        &result
 		    ))) {
-			fyuu_rhi::log::Warning("D3D12 failed to register its debug-message callback");
+			fyuu_rhi::log::WriteLogger(
+			    log_handle, fyuu_rhi::log::Level::Warning,
+			    "D3D12 failed to register its debug-message callback"
+			);
 			return 0u;
 		}
 		return result;
@@ -179,6 +206,9 @@ namespace {
 
 namespace fyuu_rhi::d3d12 {
 
+	/// @brief Device metadata key carrying the log handle the removal path reports through.
+	constexpr GUID LogHandleKey{0x2a13e5f0, 0x6c1d, 0x4b7e, {0x9d, 0x51, 0x0c, 0x2f, 0x4a, 0x8e, 0x11, 0x63}};
+
 	/**
 	 * @brief Reports device removal once across queues using native device-owned metadata.
 	 * @note No pointer into a movable LogicalDevice is retained. The mutex serializes
@@ -187,6 +217,9 @@ namespace fyuu_rhi::d3d12 {
 	void ReportDeviceRemoval(ID3D12Device* device) noexcept {
 		static constexpr GUID reported_key{0x76bcb59e, 0xec38, 0x4d60, {0xa2, 0x6a, 0xa5, 0xa8, 0xb2, 0x68, 0xb3, 0x04}};
 		static std::mutex mutex;
+		void* log_handle = nullptr;
+		UINT handle_size = sizeof(log_handle);
+		(void)device->GetPrivateData(LogHandleKey, &handle_size, &log_handle);
 		HRESULT saved;
 		{
 			std::lock_guard lock(mutex);
@@ -199,19 +232,39 @@ namespace fyuu_rhi::d3d12 {
 			saved = device->SetPrivateData(reported_key, sizeof(reported), &reported);
 		}
 		if (FAILED(saved)) {
-			fyuu_rhi::log::Warning("D3D12 could not retain the device-removal diagnosis marker");
+			WriteLog(
+			    log_handle, fyuu_rhi::log::Level::Warning,
+			    "D3D12 could not retain the device-removal diagnosis marker"
+			);
 		}
-		LogDeviceRemoval(device);
+		LogDeviceRemoval(device, log_handle);
+	}
+
+	/** @brief Publishes @p log_handle on the device so removal diagnosis can find it. */
+	void* StoreLogHandle(
+	    Microsoft::WRL::ComPtr<ID3D12Device> const& device,
+	    void* log_handle
+	) noexcept {
+		if (log_handle) {
+			(void)device->SetPrivateData(LogHandleKey, sizeof(log_handle), &log_handle);
+		}
+		return log_handle;
 	}
 
 	class DeviceRemovalTracker {
 	private:
 		Microsoft::WRL::ComPtr<ID3D12Device> m_device;
+		void* m_log_handle;
 		DWORD m_callback_cookie;
 
 	public:
-		explicit DeviceRemovalTracker(Microsoft::WRL::ComPtr<ID3D12Device> const& device) :
-		    m_device(device), m_callback_cookie(RegisterMessageCallback(AsInfoQueue(m_device))) {
+		explicit DeviceRemovalTracker(
+		    Microsoft::WRL::ComPtr<ID3D12Device> const& device,
+		    void* log_handle
+		) :
+		    m_device(device),
+		    m_log_handle(StoreLogHandle(m_device, log_handle)),
+		    m_callback_cookie(RegisterMessageCallback(AsInfoQueue(m_device, m_log_handle), m_log_handle)) {
 		}
 
 		DeviceRemovalTracker(DeviceRemovalTracker const&) = delete;
@@ -225,7 +278,7 @@ namespace fyuu_rhi::d3d12 {
 		DeviceRemovalTracker& operator=(DeviceRemovalTracker&& other) noexcept {
 			if (this != &other) {
 				if (m_callback_cookie != 0u) {
-					AsInfoQueue(m_device, false)->UnregisterMessageCallback(m_callback_cookie);
+					AsInfoQueue(m_device, nullptr)->UnregisterMessageCallback(m_callback_cookie);
 				}
 				m_device = std::move(other.m_device);
 				m_callback_cookie = std::exchange(other.m_callback_cookie, 0u);
@@ -235,7 +288,7 @@ namespace fyuu_rhi::d3d12 {
 
 		~DeviceRemovalTracker() noexcept {
 			if (m_callback_cookie != 0u) {
-				AsInfoQueue(m_device, false)->UnregisterMessageCallback(m_callback_cookie);
+				AsInfoQueue(m_device, nullptr)->UnregisterMessageCallback(m_callback_cookie);
 			}
 		}
 

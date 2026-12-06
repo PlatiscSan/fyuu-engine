@@ -49,21 +49,18 @@ namespace fyuu_rhi {
 			native->Unmap(0u, &written_range);
 		}
 
-		ResourceMapScope operator()(ResourceDataRange range, bool writable) const {
+		ResourceMapping operator()(ResourceDataRange range, bool writable) const {
 			auto native = resource->allocation->GetResource();
 			D3D12_RANGE const read_range = writable
 				? D3D12_RANGE{ 0u, 0u }
 				: D3D12_RANGE{ range.offset, range.offset + range.size };
 			void* data = nullptr;
 			d3d12::ThrowIfFailed(native->Map(0u, &read_range, &data));
-			return ResourceMapScope(
+			return ResourceMapping{
 			    native,
 			    static_cast<std::byte*>(data) + range.offset,
-			    range.offset,
-			    range.size,
-			    writable,
 			    Unmap
-			);
+			};
 		}
 	};
 
@@ -77,9 +74,8 @@ namespace fyuu_rhi {
 			auto device = GetDevice(buf);
 			DXGI_FORMAT format = d3d12::ResourceFormat(flags, false);
 
-			bool is_uav = flags.Test(Bits::StorageBuffer) || flags.Test(Bits::StorageTexelBuffer) ||
-			    flags.Test(Bits::StorageBinding);
-			bool is_srv = flags.Test(Bits::TextureBinding);
+			bool is_uav = flags.Contains(Bits::StorageBinding);
+			bool is_srv = flags.Contains(Bits::TextureBinding);
 			if (!is_uav && !is_srv) {
 				// Buffer SRV uses the same flag as a texture; default to SRV when no
 				// explicit view type is given.
@@ -185,10 +181,10 @@ namespace fyuu_rhi {
 			DXGI_FORMAT format = d3d12::ResourceFormat(flags, true);
 
 			bool is_depth_stencil = d3d12::IsDepthStencil(format);
-			bool is_srv = flags.Test(Bits::TextureBinding);
-			bool is_uav = flags.Test(Bits::StorageBinding);
-			bool is_rtv = flags.Test(Bits::RenderAttachment) && !is_depth_stencil;
-			bool is_dsv = flags.Test(Bits::RenderAttachment) && is_depth_stencil;
+			bool is_srv = flags.Contains(Bits::TextureBinding);
+			bool is_uav = flags.Contains(Bits::StorageBinding);
+			bool is_rtv = flags.Contains(Bits::RenderAttachment) && !is_depth_stencil;
+			bool is_dsv = flags.Contains(Bits::RenderAttachment) && is_depth_stencil;
 			if (!is_srv && !is_uav && !is_rtv && !is_dsv) {
 				throw std::invalid_argument("A D3D12 texture view requires a view type");
 			}

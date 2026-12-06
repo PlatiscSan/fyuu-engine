@@ -52,7 +52,7 @@ namespace fyuu_rhi {
 		/// completes it, and the latch above is what reports that case.
 		static constexpr auto MappingTimeout = std::chrono::seconds(30);
 
-		ResourceMapScope operator()(ResourceDataRange range, bool writable) const {
+		ResourceMapping operator()(ResourceDataRange range, bool writable) const {
 			auto api_lock = resource->errors->LockApi();
 			auto const& buffer = std::get<wgpu::Buffer>(resource->impl);
 			// Host-visible buffers are created unmapped, so this maps one on demand; a buffer
@@ -144,14 +144,11 @@ namespace fyuu_rhi {
 				buffer.Unmap();
 				throw std::runtime_error("WebGPU returned an empty mapped range");
 			}
-			return ResourceMapScope(
+			return ResourceMapping{
 				resource,
 				static_cast<std::byte*>(data),
-				range.offset,
-				range.size,
-				writable,
 				Unmap
-			);
+			};
 		}
 	};
 

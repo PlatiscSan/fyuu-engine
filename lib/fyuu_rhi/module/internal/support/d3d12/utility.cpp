@@ -111,7 +111,7 @@ namespace fyuu_rhi::d3d12 {
 		};
 		DXGI_FORMAT result = DXGI_FORMAT_UNKNOWN;
 		for (auto const& [flag, format] : formats) {
-			if (!flags.Test(flag)) {
+			if (!flags.Contains(flag)) {
 				continue;
 			}
 			if (result != DXGI_FORMAT_UNKNOWN) {
@@ -139,7 +139,7 @@ namespace fyuu_rhi::d3d12 {
 		UINT result = 1u;
 		bool found = false;
 		for (auto const& [flag, count] : counts) {
-			if (!flags.Test(flag)) {
+			if (!flags.Contains(flag)) {
 				continue;
 			}
 			if (found) {
@@ -225,7 +225,7 @@ namespace fyuu_rhi::d3d12 {
 		D3D12_SRV_DIMENSION result = D3D12_SRV_DIMENSION_TEXTURE2D;
 		bool found = false;
 		for (auto const& [flag, dimension] : dimensions) {
-			if (!flags.Test(flag)) {
+			if (!flags.Contains(flag)) {
 				continue;
 			}
 			if (found) {
@@ -248,7 +248,7 @@ namespace fyuu_rhi::d3d12 {
 		D3D12_UAV_DIMENSION result = D3D12_UAV_DIMENSION_TEXTURE2D;
 		bool found = false;
 		for (auto const& [flag, dimension] : dimensions) {
-			if (!flags.Test(flag)) {
+			if (!flags.Contains(flag)) {
 				continue;
 			}
 			if (found) {
@@ -271,7 +271,7 @@ namespace fyuu_rhi::d3d12 {
 		D3D12_RTV_DIMENSION result = D3D12_RTV_DIMENSION_TEXTURE2D;
 		bool found = false;
 		for (auto const& [flag, dimension] : dimensions) {
-			if (!flags.Test(flag)) {
+			if (!flags.Contains(flag)) {
 				continue;
 			}
 			if (found) {
@@ -293,7 +293,7 @@ namespace fyuu_rhi::d3d12 {
 		D3D12_DSV_DIMENSION result = D3D12_DSV_DIMENSION_TEXTURE2D;
 		bool found = false;
 		for (auto const& [flag, dimension] : dimensions) {
-			if (!flags.Test(flag)) {
+			if (!flags.Contains(flag)) {
 				continue;
 			}
 			if (found) {
@@ -308,12 +308,12 @@ namespace fyuu_rhi::d3d12 {
 	D3D12_DSV_FLAGS DSVFlags(fyuu_rhi::ResourceFlags const& flags) noexcept {
 		using Bits = fyuu_rhi::ResourceFlagBits;
 		D3D12_DSV_FLAGS result = D3D12_DSV_FLAG_NONE;
-		if (flags.Test(Bits::TextureViewAspectDepthOnly) &&
-		    !flags.Test(Bits::TextureViewAspectStencilOnly)) {
+		if (flags.Contains(Bits::TextureViewAspectDepthOnly) &&
+		    !flags.Contains(Bits::TextureViewAspectStencilOnly)) {
 			result |= D3D12_DSV_FLAG_READ_ONLY_DEPTH;
 		}
-		if (flags.Test(Bits::TextureViewAspectStencilOnly) &&
-		    !flags.Test(Bits::TextureViewAspectDepthOnly)) {
+		if (flags.Contains(Bits::TextureViewAspectStencilOnly) &&
+		    !flags.Contains(Bits::TextureViewAspectDepthOnly)) {
 			result |= D3D12_DSV_FLAG_READ_ONLY_STENCIL;
 		}
 		return result;
@@ -386,10 +386,12 @@ namespace fyuu_rhi::d3d12 {
 		);
 	}
 
-	struct ManagedEvent {
-		wil::unique_event impl;
+	/** @brief Returns an exclusively owned wait event to the current thread pool. */
+	class ManagedEvent {
+	public:
+		wil::unique_event m_impl;
 
-		explicit ManagedEvent(wil::unique_event&& event) noexcept : impl(std::move(event)) {
+		explicit ManagedEvent(wil::unique_event&& event) noexcept : m_impl(std::move(event)) {
 		}
 
 		ManagedEvent(ManagedEvent const&) = delete;
@@ -398,8 +400,8 @@ namespace fyuu_rhi::d3d12 {
 		ManagedEvent& operator=(ManagedEvent&&) noexcept = default;
 
 		~ManagedEvent() noexcept {
-			if (impl) {
-				s_events.emplace_back(std::move(impl));
+			if (m_impl) {
+				s_events.emplace_back(std::move(m_impl));
 			}
 		}
 	};
@@ -474,8 +476,8 @@ namespace fyuu_rhi::d3d12 {
 			return;
 		}
 		auto event = CreateManagedEvent();
-		ThrowIfFailed(fence->SetEventOnCompletion(value, event.impl.get()));
-		event.impl.wait();
+		ThrowIfFailed(fence->SetEventOnCompletion(value, event.m_impl.get()));
+		event.m_impl.wait();
 	}
 
 	/**
@@ -495,8 +497,8 @@ namespace fyuu_rhi::d3d12 {
 			return true;
 		}
 		auto event = CreateManagedEvent();
-		ThrowIfFailed(fence->SetEventOnCompletion(value, event.impl.get()));
-		return event.impl.wait(timeout_milliseconds);
+		ThrowIfFailed(fence->SetEventOnCompletion(value, event.m_impl.get()));
+		return event.m_impl.wait(timeout_milliseconds);
 	}
 
 	/// Recovers the device that owns a native queue without exposing a borrowed pointer.
@@ -546,6 +548,26 @@ namespace fyuu_rhi::d3d12 {
 			return false;
 		}
 		return supported == TRUE;
+	}
+
+	/**
+	 * @brief Builds the triangle geometry description shared by acceleration structure sizing and recording.
+	 * @param vertices GPU address of the non-indexed float3 triangle list; zero while sizing.
+	 * @param triangle_count Triangle count in the list.
+	 */
+	inline D3D12_RAYTRACING_GEOMETRY_DESC AccelerationGeometry(
+		D3D12_GPU_VIRTUAL_ADDRESS vertices,
+		std::uint32_t triangle_count
+	) noexcept {
+		D3D12_RAYTRACING_GEOMETRY_DESC geometry{};
+		geometry.Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES;
+		geometry.Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE;
+		geometry.Triangles.VertexBuffer.StartAddress = vertices;
+		geometry.Triangles.VertexBuffer.StrideInBytes = sizeof(float) * 3u;
+		geometry.Triangles.VertexCount = triangle_count * 3u;
+		geometry.Triangles.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT;
+		geometry.Triangles.IndexFormat = DXGI_FORMAT_UNKNOWN;
+		return geometry;
 	}
 
 } // namespace fyuu_rhi::d3d12

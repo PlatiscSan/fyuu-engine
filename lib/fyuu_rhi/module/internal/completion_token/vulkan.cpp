@@ -10,10 +10,9 @@ module;
 
 #include <stop_token>
 #endif // !defined(__cpp_lib_modules)
-#if !defined(__APPLE__) && defined(__clang__) && defined(_MSVC_STL_VERSION)
-#define FYUU_RHI_USE_VULKAN_HEADER
+#if !defined(__APPLE__) && defined(FYUU_RHI_USE_VULKAN_HEADER)
 #include <vulkan/vulkan_shared.hpp>
-#endif // !defined(__APPLE__) && defined(__clang__) && defined(_MSVC_STL_VERSION)
+#endif // !defined(__APPLE__) && defined(FYUU_RHI_USE_VULKAN_HEADER)
 
 #endif // !defined(__EMSCRIPTEN__)
 
@@ -37,28 +36,28 @@ namespace fyuu_rhi::execution {
 
 		bool operator()() const noexcept {
 			try {
-				for (auto const& completion : token->timeline_completions) {
-					auto value = token->context->device->getSemaphoreCounterValue(
+				for (auto const& completion : token->m_timeline_completions) {
+					auto value = token->m_context->device->getSemaphoreCounterValue(
 						*completion.semaphore,
-						*token->context->dispatcher
+						*token->m_context->dispatcher
 					);
 					if (value < completion.value) {
 						return false;
 					}
 				}
-				for (auto const& completion : token->binary_completions) {
-					auto result = completion.owner->device->getFenceStatus(
-						*completion.fence,
-						*completion.owner->dispatcher
+				for (auto const& completion : token->m_binary_completions) {
+					auto result = completion.m_owner->m_device->getFenceStatus(
+						*completion.m_fence,
+						*completion.m_owner->m_dispatcher
 					);
 					if (result == vk::Result::eNotReady) {
 						return false;
 					}
 				}
-				for (auto const& fence : token->presentation_fences) {
-					auto result = token->context->device->getFenceStatus(
+				for (auto const& fence : token->m_presentation_fences) {
+					auto result = token->m_context->device->getFenceStatus(
 						*fence,
-						*token->context->dispatcher
+						*token->m_context->dispatcher
 					);
 					if (result == vk::Result::eNotReady) {
 						return false;
@@ -67,8 +66,8 @@ namespace fyuu_rhi::execution {
 				return true;
 			}
 			catch (...) {
-				if (!token->exception) {
-					token->exception = std::current_exception();
+				if (!token->m_exception) {
+					token->m_exception = std::current_exception();
 				}
 				return true;
 			}
@@ -80,7 +79,7 @@ namespace fyuu_rhi::execution {
 		vulkan::CompletionToken* token;
 
 		std::exception_ptr operator()() const noexcept {
-			return token->exception;
+			return token->m_exception;
 		}
 	};
 
@@ -89,7 +88,7 @@ namespace fyuu_rhi::execution {
 		vulkan::CompletionToken* token;
 
 		bool operator()() const noexcept {
-			return token->is_cancelled;
+			return token->m_is_cancelled;
 		}
 	};
 
@@ -120,20 +119,20 @@ namespace fyuu_rhi::execution {
 					// combination of timelines, binary completions and presentation fences.
 					std::vector<vk::Semaphore> semaphores;
 					std::vector<std::uint64_t> values;
-					semaphores.reserve(token->timeline_completions.size());
-					values.reserve(token->timeline_completions.size());
-					for (auto const& completion : token->timeline_completions) {
+					semaphores.reserve(token->m_timeline_completions.size());
+					values.reserve(token->m_timeline_completions.size());
+					for (auto const& completion : token->m_timeline_completions) {
 						semaphores.emplace_back(*completion.semaphore);
 						values.emplace_back(completion.value);
 					}
 					std::vector<vk::Fence> fences;
 					fences.reserve(
-						token->binary_completions.size() + token->presentation_fences.size()
+						token->m_binary_completions.size() + token->m_presentation_fences.size()
 					);
-					for (auto const& completion : token->binary_completions) {
-						fences.emplace_back(*completion.fence);
+					for (auto const& completion : token->m_binary_completions) {
+						fences.emplace_back(*completion.m_fence);
 					}
-					for (auto const& fence : token->presentation_fences) {
+					for (auto const& fence : token->m_presentation_fences) {
 						fences.emplace_back(*fence);
 					}
 					if (!semaphores.empty()) {
@@ -143,18 +142,18 @@ namespace fyuu_rhi::execution {
 							semaphores.data(),
 							values.data()
 						);
-						(void)token->context->device->waitSemaphores(
+						(void)token->m_context->device->waitSemaphores(
 							wait_info,
 							WaitTimeoutNanoseconds,
-							*token->context->dispatcher
+							*token->m_context->dispatcher
 						);
 					}
 					if (!fences.empty()) {
-						(void)token->context->device->waitForFences(
+						(void)token->m_context->device->waitForFences(
 							fences,
 							true,
 							WaitTimeoutNanoseconds,
-							*token->context->dispatcher
+							*token->m_context->dispatcher
 						);
 					}
 				}

@@ -22,6 +22,8 @@ module fyuu_rhi:opengl_instance_glx;
 #if defined(__cpp_lib_modules)
 import std;
 #endif // defined(__cpp_lib_modules)
+import :log;
+import :cache;
 import :instance_factory;
 import :instance_dispatch;
 import :opengl_data;
@@ -88,7 +90,7 @@ namespace {
 	};
 
 	ThreadContext CreateThreadContext(
-		fyuu_rhi::opengl::GLXInstance const* instance
+		fyuu_rhi::opengl::GLX const* instance
 	) {
 		auto display = instance->display.get();
 		auto native_pbuffer = glXCreatePbuffer(
@@ -166,8 +168,13 @@ namespace fyuu_rhi::opengl {
 namespace fyuu_rhi {
 
 	template <>
-	struct CreateInstance<opengl::GLXInstance> {
-		opengl::GLXInstance operator()() const {
+	struct CreateInstance<opengl::GLX> {
+		/// @brief Diagnostics handed over to the created instance.
+		fyuu_rhi::log::LoggerHandle log_handle;
+		/// @brief Cache handed over to the created instance.
+		fyuu_rhi::cache::CacheHandle cache_handle;
+
+		opengl::GLX operator()() {
 			static bool const xlib_threading_enabled = XInitThreads() != 0;
 			if (!xlib_threading_enabled) {
 				throw std::runtime_error("Failed to enable Xlib thread safety");
@@ -282,37 +289,33 @@ namespace fyuu_rhi {
 			}
 
 			opengl::InitializeOpenGL();
-			return {
-				std::move(display),
-				config,
-				std::move(colormap),
-				std::move(drawable),
-				std::move(context),
-				NextInstanceGeneration()
+			return opengl::GLX{
+			    {std::move(log_handle), std::move(cache_handle), NextInstanceGeneration(),
+			     opengl::WindowSystem::GLX},
+			    std::move(display),
+			    config,
+			    std::move(colormap),
+			    std::move(drawable),
+			    std::move(context)
 			};
 		}
 	};
 
 	template <>
-	struct ShareContextOnCurrentThread<opengl::GLXInstance> {
-		opengl::GLXInstance const* instance;
+	struct ShareContextOnCurrentThread<opengl::GLX> {
+		opengl::GLX const* instance;
 
 		void operator()() const {
-			thread_local std::variant<std::monostate, ThreadContext> storage;
-			if (
-				std::holds_alternative<std::monostate>(storage) ||
-				std::get<ThreadContext>(storage).generation != instance->generation
-			) {
-				(void)glXMakeContextCurrent(
-					instance->display.get(),
-					None,
-					None,
-					nullptr
-				);
-				storage.emplace<std::monostate>();
-				storage.emplace<ThreadContext>(CreateThreadContext(instance));
+			thread_local std::optional<ThreadContext> storage;
+			if (glXGetCurrentContext() == instance->context.get()) {
+				return;
 			}
-			auto& context = std::get<ThreadContext>(storage);
+			if (!storage || storage->generation != instance->generation) {
+				(void)glXMakeContextCurrent(instance->display.get(), None, None, nullptr);
+				storage.reset();
+				storage.emplace(CreateThreadContext(instance));
+			}
+			auto& context = *storage;
 			if (!glXMakeContextCurrent(
 				instance->display.get(),
 				context.pbuffer.get(),
@@ -325,12 +328,14 @@ namespace fyuu_rhi {
 	};
 
 	template <>
-	struct EnumeratePhysicalDevices<opengl::GLXInstance> {
-		opengl::GLXInstance const* instance;
+	struct EnumeratePhysicalDevices<opengl::GLX> {
+		opengl::GLX const* instance;
 
 		std::vector<PhysicalDevice> operator()() const {
 			std::vector<PhysicalDevice> physical_devices;
-			physical_devices.emplace_back(MakePhysicalDevice(opengl::PhysicalDevice{ instance }));
+			physical_devices.emplace_back(MakePhysicalDevice(opengl::PhysicalDevice{
+			    instance->log.get(), instance->cache.get(), instance
+			}));
 			return physical_devices;
 		}
 	};

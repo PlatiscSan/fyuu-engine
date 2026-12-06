@@ -6,10 +6,8 @@ module;
 
 #include <deque>
 
-#include <atomic>
 #include <condition_variable>
 #include <mutex>
-#include <thread>
 
 #include <variant>
 
@@ -23,6 +21,7 @@ module fyuu_rhi;
 #if defined(__cpp_lib_modules)
 import std;
 #endif // defined(__cpp_lib_modules)
+import plastic;
 import :completion_token_dispatch;
 import :completion_token_factory;
 import :execution;
@@ -32,6 +31,7 @@ import :metal_completion_token;
 #endif // defined(__APPLE__)
 #if defined(_WIN32) && !defined(__EMSCRIPTEN__)
 import :d3d12_completion_token;
+import :opengl_instance_wgl;
 #endif // defined(_WIN32)
 #if !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
 import :opengl_completion_token;
@@ -41,7 +41,8 @@ import :vulkan_completion_token;
 namespace fyuu_rhi::execution {
 
 	CompletionToken::CompletionToken() noexcept = default;
-	CompletionToken::CompletionToken(ImplementationStorage&& impl) noexcept : m_impl(std::move(impl)) {
+	CompletionToken::CompletionToken(ImplementationStorage&& impl) noexcept :
+	    m_impl(std::move(impl)) {
 	}
 	CompletionToken::CompletionToken(CompletionToken&& other) noexcept = default;
 	CompletionToken& CompletionToken::operator=(CompletionToken&& other) noexcept = default;
@@ -120,7 +121,10 @@ namespace fyuu_rhi::execution {
 				auto& driver = BrowserDriver();
 				driver.scheduled = false;
 				driver.delivering = true;
-				for (std::size_t delivered = 0u; delivered < 32u && !driver.tasks.empty(); ++delivered) {
+				for (
+				    std::size_t delivered = 0u; delivered < 32u && !driver.tasks.empty();
+				    ++delivered
+				) {
 					if (!driver.tasks.front().TryInvoke()) {
 						break;
 					}
@@ -168,12 +172,12 @@ namespace fyuu_rhi::execution {
 			 *
 			 * One driver thread serves the process. It runs each task's native wait and then that
 			 * task's receiver, so there is no worker pool and nothing to size: the delivering side
-			 * is deliberately serial, and the state lives on the driver's own frame rather than in
-			 * a heap object, published through an atomic.
+			 * is deliberately serial, and the state lives on the driver's own frame under
+			 * a WorkerFrame owner.
 			 */
 			struct DriverState {
 				std::mutex mutex;
-				/// Stop-token-aware, so teardown of the owning jthread wakes the driver without a
+				/// Stop-token-aware, so WorkerFrame teardown wakes the driver without a
 				/// polling timer and without a separate stop_source.
 				std::condition_variable_any condition;
 				std::deque<CompletionTask> tasks;
@@ -183,15 +187,7 @@ namespace fyuu_rhi::execution {
 				bool drained = false;
 			};
 
-			/// Published once the driver's frame is ready; cleared only after it has finished.
-			/// Its own non-null value is the readiness signal, so no separate flag is needed.
-			std::atomic<DriverState*> s_driver{nullptr};
-
-			void RunCompletionDriver(std::stop_token stop) {
-				DriverState state;
-				s_driver.store(&state, std::memory_order_release);
-				s_driver.notify_all();
-
+			void RunCompletionDriver(DriverState& state, std::stop_token stop) {
 				for (;;) {
 					CompletionTask task;
 					{
@@ -220,7 +216,7 @@ namespace fyuu_rhi::execution {
 					// Holding the frame keeps the published state valid for the rest of the
 					// process, so a submitter arriving after shutdown locks a live object instead
 					// of a dangling pointer. The stop-aware wait costs nothing while parked and is
-					// what lets the owning jthread's destructor join this thread at exit.
+					// what lets the WorkerFrame destructor join this thread at exit.
 					//
 					// The stop request must not be raised on the explicit shutdown path: once it
 					// is, every stop-aware wait below returns immediately and this park would
@@ -229,7 +225,15 @@ namespace fyuu_rhi::execution {
 						return false;
 					});
 				}
-				s_driver.store(nullptr, std::memory_order_release);
+			}
+
+			/** @brief Wakes a parked driver so WorkerFrame can join it. */
+			void StopCompletionDriver(DriverState& state) noexcept {
+				{
+					std::lock_guard lock{state.mutex};
+					state.shutting_down = true;
+				}
+				state.condition.notify_all();
 			}
 
 			/// Returns the driver's state, starting the driver on first use; null once stopped.
@@ -237,11 +241,20 @@ namespace fyuu_rhi::execution {
 				// Construct the worker on first use, after the backend instance that submitted
 				// the first task. Function-local static destruction therefore joins the worker
 				// before those backend instances are destroyed at process exit.
-				static std::jthread driver([](std::stop_token stop) {
-					RunCompletionDriver(stop);
-				});
-				s_driver.wait(nullptr, std::memory_order_acquire);
-				return s_driver.load(std::memory_order_acquire);
+				static auto s_driver = plastic::MakeWorkerFrame<DriverState>(
+				    [](DriverState& state, std::stop_token stop) {
+#if defined(_WIN32)
+				        opengl::WGLThreadContextScope context;
+#endif // defined(_WIN32)
+				        RunCompletionDriver(state, stop);
+				    },
+				    [](DriverState& state) noexcept {
+				        StopCompletionDriver(state);
+				    },
+				    [](DriverState&) {
+				    }
+				);
+				return s_driver.Get();
 			}
 
 		} // namespace

@@ -15,3 +15,4 @@ export import :sampler;
 export import :pipeline;
 export import :logical_device;
 export import :execution;
+export import plastic;

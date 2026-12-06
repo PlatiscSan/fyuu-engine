@@ -3,9 +3,10 @@ module;
 #if !defined(__cpp_lib_modules)
 #include <cstddef>
 
-#include <limits>
-
+#include <array>
 #include <atomic>
+#include <memory>
+#include <mutex>
 
 #include <string_view>
 #include <source_location>
@@ -17,136 +18,145 @@ import std;
 import :core;
 
 namespace {
-	/** @brief Admission and retirement share one atomic word, closing the check/enter race. */
-	constexpr std::size_t SinkClosed = std::size_t{1} << (std::numeric_limits<std::size_t>::digits - 1u);
-	/// @brief Marks a rebind owner; other rebinders wait without touching its pointer.
-	constexpr std::size_t SinkChanging = SinkClosed >> 1u;
-	/// @brief Remaining bits hold the number of calls borrowing the current Sink.
-	constexpr std::size_t SinkCallMask = SinkChanging - 1u;
-
-	/** @brief Counts admitted calls below the two state bits; the pointer is borrowed. */
-	struct SinkState {
-		std::atomic<fyuu_rhi::log::Sink*> sink = nullptr;
-		std::atomic_size_t calls = SinkClosed;
-	};
-
-	/** @brief Owns the process-wide logging registration without a separate allocation. */
-	SinkState& CurrentSink() noexcept {
-		static SinkState state;
-		return state;
-	}
-
-	/** @brief Keeps an admitted Sink call alive until its Write invocation returns. */
-	struct SinkCall {
-		fyuu_rhi::log::Sink* sink;
-
-		static fyuu_rhi::log::Sink* Acquire() noexcept {
-			auto& state = CurrentSink();
-			auto calls = state.calls.load(std::memory_order_relaxed);
-			while ((calls & SinkClosed) == 0u && calls != SinkCallMask) {
-				if (state.calls.compare_exchange_weak(
-					calls, calls + 1u,
-					std::memory_order_acquire, std::memory_order_relaxed
-				)) {
-					return state.sink.load(std::memory_order_relaxed);
-				}
-			}
-			return nullptr;
-		}
-
-		SinkCall() noexcept : sink(Acquire()) {
-		}
-
-		SinkCall(SinkCall const&) = delete;
-		SinkCall& operator=(SinkCall const&) = delete;
-
-		~SinkCall() noexcept {
-			if (sink) {
-				auto& state = CurrentSink();
-				if ((state.calls.fetch_sub(1u, std::memory_order_release) & SinkCallMask) == 1u) {
-					state.calls.notify_all();
-				}
-			}
-		}
-	};
-}
+	/** @brief Loggers per page; a page is appended only when every existing Logger is taken. */
+	constexpr std::size_t LoggerPageSize = 4u;
+} // namespace
 
 namespace fyuu_rhi::log {
 
-	void SetSink(Sink* sink) noexcept {
-		auto& state = CurrentSink();
-		/// @brief Atomically claim the rebind and close admission, preserving existing borrowers.
-		auto calls = state.calls.load(std::memory_order_acquire);
-		while (true) {
-			if ((calls & SinkChanging) != 0u) {
-				state.calls.wait(calls, std::memory_order_acquire);
-				calls = state.calls.load(std::memory_order_acquire);
+	/** @brief One owned logger slot that forwards records to a replaceable Sink. */
+	struct Logger {
+		/// @brief Sink this Logger reports through; null disables diagnostics.
+		std::atomic<Sink*> sink{nullptr};
+		/// @brief Whether this slot is owned; guarded by s_loggers_mutex.
+		bool occupied = false;
+
+		/** @brief Emits one record through the currently bound Sink. */
+		void Write(
+		    Level level,
+		    std::string_view message,
+		    std::source_location const& location
+		) const noexcept {
+			if (auto* target = sink.load(std::memory_order::acquire)) {
+				target->Write(level, message, location);
 			}
-			else if (state.calls.compare_exchange_weak(
-				calls, calls | SinkClosed | SinkChanging,
-				std::memory_order_acq_rel, std::memory_order_acquire
-			)) {
-				break;
+		}
+
+		void Debug(
+		    std::string_view message,
+		    std::source_location const& location = std::source_location::current()
+		) const noexcept {
+			Write(Level::Debug, message, location);
+		}
+
+		void Info(
+		    std::string_view message,
+		    std::source_location const& location = std::source_location::current()
+		) const noexcept {
+			Write(Level::Info, message, location);
+		}
+
+		void Warning(
+		    std::string_view message,
+		    std::source_location const& location = std::source_location::current()
+		) const noexcept {
+			Write(Level::Warning, message, location);
+		}
+
+		void Error(
+		    std::string_view message,
+		    std::source_location const& location = std::source_location::current()
+		) const noexcept {
+			Write(Level::Error, message, location);
+		}
+
+		void Fatal(
+		    std::string_view message,
+		    std::source_location const& location = std::source_location::current()
+		) const noexcept {
+			Write(Level::Fatal, message, location);
+		}
+	};
+
+	/** @brief Returns @p Logger to the table once its owning handle is destroyed. */
+	struct LoggerDeleter {
+		void operator()(Logger* logger) const noexcept;
+	};
+
+	/** @brief Owning handle to one registered Logger; the slot address stays stable. */
+	using LoggerHandle = std::unique_ptr<Logger, LoggerDeleter>;
+
+	/** @brief Reserves an owned Logger slot; a null sink leaves diagnostics disabled. */
+	LoggerHandle Acquire(Sink* sink);
+
+	/** @brief Replaces the sink in an existing slot without moving its stable address. */
+	void Rebind(LoggerHandle& handle, Sink* sink) noexcept;
+
+	/** @brief Writes through the Logger a native callback received as user data. */
+	void WriteLogger(void* user_data, Level level, std::string_view message) noexcept;
+
+} // namespace fyuu_rhi::log
+
+namespace {
+	/** @brief One page of loggers; addresses stay stable because pages are never relocated. */
+	struct LoggerPage {
+		std::array<fyuu_rhi::log::Logger, LoggerPageSize> loggers{};
+		std::unique_ptr<LoggerPage> next;
+	};
+
+	/** @brief First logger page; overflow pages are appended when all slots are occupied. */
+	LoggerPage s_logger_head;
+
+	/** @brief Serializes slot reservation, release and page growth. */
+	std::mutex s_loggers_mutex;
+
+	/** @brief Returns the first free Logger, appending a page when all slots are occupied. */
+	fyuu_rhi::log::Logger* TakeLogger() {
+		LoggerPage* last = &s_logger_head;
+		for (auto* page = &s_logger_head; page; page = page->next.get()) {
+			for (auto& logger : page->loggers) {
+				if (!logger.occupied) {
+					return &logger;
+				}
 			}
+			last = page;
 		}
-		calls = state.calls.load(std::memory_order_acquire);
-		while ((calls & SinkCallMask) != 0u) {
-			state.calls.wait(calls, std::memory_order_acquire);
-			calls = state.calls.load(std::memory_order_acquire);
-		}
-		/// @brief Publish only after all old writes return, then admit callers to the new Sink.
-		state.sink.store(sink, std::memory_order_relaxed);
-		state.calls.store(sink ? 0u : SinkClosed, std::memory_order_release);
-		state.calls.notify_all();
+		auto appended = std::make_unique<LoggerPage>();
+		auto* fresh = appended.get();
+		last->next = std::move(appended);
+		return &fresh->loggers[0u];
 	}
 
-	void Debug(
-		std::string_view message,
-		std::source_location const& location = std::source_location::current()
-	) noexcept {
-		SinkCall call;
-		if (call.sink) {
-			call.sink->Write(Level::Debug, message, location);
-		}
+} // namespace
+
+namespace fyuu_rhi::log {
+
+	LoggerHandle Acquire(Sink* sink) {
+		std::lock_guard lock(s_loggers_mutex);
+		auto* logger = TakeLogger();
+		logger->sink.store(sink, std::memory_order::release);
+		logger->occupied = true;
+		return LoggerHandle{logger};
 	}
 
-	void Info(
-		std::string_view message,
-		std::source_location const& location = std::source_location::current()
-	) noexcept {
-		SinkCall call;
-		if (call.sink) {
-			call.sink->Write(Level::Info, message, location);
+	void Rebind(LoggerHandle& handle, Sink* sink) noexcept {
+		if (handle) {
+			handle->sink.store(sink, std::memory_order::release);
 		}
 	}
 
-	void Warning(
-		std::string_view message,
-		std::source_location const& location = std::source_location::current()
-	) noexcept {
-		SinkCall call;
-		if (call.sink) {
-			call.sink->Write(Level::Warning, message, location);
+	void LoggerDeleter::operator()(Logger* logger) const noexcept {
+		if (!logger) {
+			return;
 		}
+		std::lock_guard lock(s_loggers_mutex);
+		logger->sink.store(nullptr, std::memory_order::release);
+		logger->occupied = false;
 	}
 
-	void Error(
-		std::string_view message,
-		std::source_location const& location = std::source_location::current()
-	) noexcept {
-		SinkCall call;
-		if (call.sink) {
-			call.sink->Write(Level::Error, message, location);
-		}
-	}
-
-	void Fatal(
-		std::string_view message,
-		std::source_location const& location = std::source_location::current()
-	) noexcept {
-		SinkCall call;
-		if (call.sink) {
-			call.sink->Write(Level::Fatal, message, location);
+	void WriteLogger(void* user_data, Level level, std::string_view message) noexcept {
+		if (auto* logger = static_cast<Logger*>(user_data)) {
+			logger->Write(level, message, std::source_location::current());
 		}
 	}
 

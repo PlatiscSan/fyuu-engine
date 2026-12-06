@@ -45,16 +45,18 @@ namespace fyuu_rhi {
 		> native;
 	};
 
-	/** @brief Emits inline-storage lifecycle operations where native template definitions are available. */
-	template class details::FastPimpl<SamplerImplementation, 64u>;
-
 	template <class NativeSampler>
 	Sampler MakeSampler(NativeSampler&& native) {
 		return Sampler(
 			Sampler::ImplementationStorage(
-				std::in_place, std::forward<NativeSampler>(native)
+				std::forward<NativeSampler>(native)
 			)
 		);
 	}
 
 } // namespace fyuu_rhi
+
+namespace plastic {
+	/** @brief Emits inline-storage lifecycle operations where native template definitions are available. */
+	template class FastPimpl<fyuu_rhi::SamplerImplementation, 64u>;
+} // namespace plastic

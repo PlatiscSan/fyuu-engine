@@ -37,6 +37,7 @@ module fyuu_rhi:metal_command_scheduler;
 #if defined(__cpp_lib_modules)
 import std;
 #endif // defined(__cpp_lib_modules)
+import :native_operations;
 import :command_scheduler_dispatch;
 import :memory_pressure;
 import :command_scheduler_factory;
@@ -576,6 +577,9 @@ namespace fyuu_rhi::metal {
 		}
 
 		void operator()(Viewport const& value) {
+			if (value.clip_space == ClipSpace::YDown) {
+				throw std::invalid_argument("metal does not support the YDown clip-space convention");
+			}
 			if (!render_encoder) {
 				pending_viewport = value;
 				return;
@@ -636,6 +640,18 @@ namespace fyuu_rhi::metal {
 				value.vertex_offset,
 				value.first_instance
 			);
+		}
+
+		void operator()(DrawMeshTasks const&) {
+			throw std::runtime_error("DrawMeshTasks is unsupported by the Metal backend");
+		}
+
+		void operator()(BuildAccelerationStructure const&) {
+			throw std::runtime_error("Acceleration structures are unsupported by this backend");
+		}
+
+		void operator()(TraceRays const&) {
+			throw std::runtime_error("TraceRays is unsupported by this backend");
 		}
 
 		void operator()(Dispatch const& value) {
@@ -834,354 +850,330 @@ namespace fyuu_rhi::metal {
 
 } // namespace fyuu_rhi::metal
 
-namespace fyuu_rhi {
-
-	template <>
-	struct CreateScheduler<metal::LogicalDevice> {
-		metal::LogicalDevice* logical_device;
-
-		execution::CommandScheduler operator()() const {
-			auto queue = NS::TransferPtr(logical_device->impl->newCommandQueue());
-			if (!queue) {
-				throw std::runtime_error("Failed to create the Metal command queue");
-			}
-			return execution::MakeCommandScheduler(
-				metal::CommandSchedulerContext{
-					logical_device->impl,
-					std::move(queue)
-				}
-			);
-		}
-	};
-
-} // namespace fyuu_rhi
-
 namespace fyuu_rhi::execution {
 
-	template <>
-	struct ExecuteCommands<metal::CommandSchedulerContext> {
-		metal::CommandSchedulerContext* context;
+	/** @brief Validates objects and executes their complete metal command graph. */
+	CompletionToken ExecuteCommands(
+	    metal::CommandSchedulerContext* context, CommandExecutionBindings const& bindings
+	) {
+		auto const& plan = bindings.plan;
+		auto const presentation_targets = bindings.presentation_targets;
+		auto const bound_resources = bindings.resources;
+		auto const bound_views = bindings.views;
+		auto const bound_samplers = bindings.samplers;
+		auto const bound_pipelines = bindings.pipelines;
+		auto const bound_resource_groups = bindings.resource_groups;
+		auto const stop_token = bindings.stop_token;
+		auto autorelease_pool = NS::TransferPtr(NS::AutoreleasePool::alloc()->init());
+		std::vector<std::reference_wrapper<metal::Resource const>> resources;
+		std::vector<std::reference_wrapper<metal::View const>> views;
+		std::vector<std::reference_wrapper<metal::Sampler const>> samplers;
+		std::vector<std::reference_wrapper<metal::Pipeline const>> pipelines;
+		std::vector<std::reference_wrapper<metal::PipelineResourceGroup const>> groups;
+		resources.reserve(bound_resources.size());
+		views.reserve(bound_views.size());
+		samplers.reserve(bound_samplers.size());
+		pipelines.reserve(bound_pipelines.size());
+		groups.reserve(bound_resource_groups.size());
 
-		CompletionToken operator()(
-			ExecutionPlan const& plan,
-			std::span<PlatformHandle const> presentation_targets,
-			std::span<Resource const> bound_resources,
-			std::span<View const> bound_views,
-			std::span<Sampler const> bound_samplers,
-			std::span<Pipeline const> bound_pipelines,
-			std::span<PipelineResourceGroup const> bound_resource_groups,
-			StopTokenView stop_token
-		) const {
-			auto autorelease_pool = NS::TransferPtr(NS::AutoreleasePool::alloc()->init());
-			std::vector<std::reference_wrapper<metal::Resource const>> resources;
-			std::vector<std::reference_wrapper<metal::View const>> views;
-			std::vector<std::reference_wrapper<metal::Sampler const>> samplers;
-			std::vector<std::reference_wrapper<metal::Pipeline const>> pipelines;
-			std::vector<std::reference_wrapper<metal::PipelineResourceGroup const>> groups;
-			resources.reserve(bound_resources.size());
-			views.reserve(bound_views.size());
-			samplers.reserve(bound_samplers.size());
-			pipelines.reserve(bound_pipelines.size());
-			groups.reserve(bound_resource_groups.size());
-
-			std::ranges::transform(
-				bound_resources,
-				std::back_inserter(resources),
-				[](Resource const& resource) -> metal::Resource const& {
-					if (!resource.m_impl) {
-						throw std::invalid_argument("A Metal execution resource is empty");
-					}
-					auto native = std::get_if<metal::Resource>(&resource.m_impl->native);
-					if (!native) {
-						throw std::invalid_argument(
-							"A Metal execution resource uses another backend"
-						);
-					}
-					return *native;
+		std::ranges::transform(
+			bound_resources,
+			std::back_inserter(resources),
+			[](Resource const& resource) -> metal::Resource const& {
+				if (!resource.m_impl) {
+					throw std::invalid_argument("A Metal execution resource is empty");
 				}
-			);
-			std::ranges::transform(
-				bound_views,
-				std::back_inserter(views),
-				[](View const& view) -> metal::View const& {
-					if (!view.m_impl) {
-						throw std::invalid_argument("A Metal execution view is empty");
-					}
-					auto native = std::get_if<metal::View>(&view.m_impl->native);
-					if (!native) {
-						throw std::invalid_argument(
-							"A Metal execution view uses another backend"
-						);
-					}
-					return *native;
-				}
-			);
-			std::ranges::transform(
-				bound_samplers,
-				std::back_inserter(samplers),
-				[](Sampler const& sampler) -> metal::Sampler const& {
-					if (!sampler.m_impl) {
-						throw std::invalid_argument("A Metal execution sampler is empty");
-					}
-					auto native = std::get_if<metal::Sampler>(&sampler.m_impl->native);
-					if (!native) {
-						throw std::invalid_argument(
-							"A Metal execution sampler uses another backend"
-						);
-					}
-					return *native;
-				}
-			);
-			std::ranges::transform(
-				bound_pipelines,
-				std::back_inserter(pipelines),
-				[](Pipeline const& pipeline) -> metal::Pipeline const& {
-					if (!pipeline.m_impl) {
-						throw std::invalid_argument("A Metal execution pipeline is empty");
-					}
-					auto native = std::get_if<metal::Pipeline>(&pipeline.m_impl->native);
-					if (!native) {
-						throw std::invalid_argument(
-							"A Metal execution pipeline uses another backend"
-						);
-					}
-					return *native;
-				}
-			);
-			std::ranges::transform(
-				bound_resource_groups,
-				std::back_inserter(groups),
-				[](PipelineResourceGroup const& group) -> metal::PipelineResourceGroup const& {
-					if (!group.m_impl) {
-						throw std::invalid_argument(
-							"A Metal execution resource group is empty"
-						);
-					}
-					auto native = std::get_if<metal::PipelineResourceGroup>(
-						&group.m_impl->native
-					);
-					if (!native) {
-						throw std::invalid_argument(
-							"A Metal execution resource group uses another backend"
-						);
-					}
-					return *native;
-				}
-			);
-
-			if (
-				resources.size() != plan.bindings.resource_count ||
-				views.size() != plan.bindings.view_count ||
-				samplers.size() != plan.bindings.sampler_count ||
-				pipelines.size() != plan.bindings.pipeline_count ||
-				groups.size() != plan.bindings.resource_group_count
-			) {
-				throw std::invalid_argument("Metal execution binding count mismatch");
-			}
-			std::vector<std::vector<metal::PresentationWork>> presentations(
-				plan.batches.size()
-			);
-			std::vector<PlatformHandle> active_targets;
-			for (std::size_t batch_index = 0u; batch_index < plan.batches.size(); ++batch_index) {
-				auto const& batch = plan.batches[batch_index];
-				if (batch.id != batch_index) {
+				auto native = std::get_if<metal::Resource>(&resource.m_impl->native);
+				if (!native) {
 					throw std::invalid_argument(
-						"Metal execution batch IDs must match storage indices"
+						"A Metal execution resource uses another backend"
 					);
 				}
-				std::ranges::for_each(
-					batch.dependencies,
-					[batch_index](std::size_t dependency) {
-						if (dependency >= batch_index) {
-							throw std::invalid_argument(
-								"Metal execution batches are not topologically ordered"
-							);
-						}
-					}
+				return *native;
+			}
+		);
+		std::ranges::transform(
+			bound_views,
+			std::back_inserter(views),
+			[](View const& view) -> metal::View const& {
+				if (!view.m_impl) {
+					throw std::invalid_argument("A Metal execution view is empty");
+				}
+				auto native = std::get_if<metal::View>(&view.m_impl->native);
+				if (!native) {
+					throw std::invalid_argument(
+						"A Metal execution view uses another backend"
+					);
+				}
+				return *native;
+			}
+		);
+		std::ranges::transform(
+			bound_samplers,
+			std::back_inserter(samplers),
+			[](Sampler const& sampler) -> metal::Sampler const& {
+				if (!sampler.m_impl) {
+					throw std::invalid_argument("A Metal execution sampler is empty");
+				}
+				auto native = std::get_if<metal::Sampler>(&sampler.m_impl->native);
+				if (!native) {
+					throw std::invalid_argument(
+						"A Metal execution sampler uses another backend"
+					);
+				}
+				return *native;
+			}
+		);
+		std::ranges::transform(
+			bound_pipelines,
+			std::back_inserter(pipelines),
+			[](Pipeline const& pipeline) -> metal::Pipeline const& {
+				if (!pipeline.m_impl) {
+					throw std::invalid_argument("A Metal execution pipeline is empty");
+				}
+				auto native = std::get_if<metal::Pipeline>(&pipeline.m_impl->native);
+				if (!native) {
+					throw std::invalid_argument(
+						"A Metal execution pipeline uses another backend"
+					);
+				}
+				return *native;
+			}
+		);
+		std::ranges::transform(
+			bound_resource_groups,
+			std::back_inserter(groups),
+			[](PipelineResourceGroup const& group) -> metal::PipelineResourceGroup const& {
+				if (!group.m_impl) {
+					throw std::invalid_argument(
+						"A Metal execution resource group is empty"
+					);
+				}
+				auto native = std::get_if<metal::PipelineResourceGroup>(
+					&group.m_impl->native
 				);
-				for (auto const& node : batch.nodes) {
-					for (auto const& command : node.commands) {
-						auto present = std::get_if<Present>(&command);
-						if (!present) {
-							continue;
-						}
-						if (
-							present->target >= presentation_targets.size() ||
-							present->source >= resources.size()
-						) {
-							throw std::invalid_argument("Metal presentation binding is invalid");
-						}
-						auto layer = presentation_targets[present->target];
-						if (!layer) {
-							throw std::invalid_argument("Metal presentation target is null");
-						}
-						if (std::ranges::find(active_targets, layer) != active_targets.end()) {
-							throw std::invalid_argument(
-								"Metal execution cannot present one target more than once"
-							);
-						}
-						active_targets.emplace_back(layer);
-						if (layer->device() != context->device.get()) {
-							layer->setDevice(context->device.get());
-						}
-						if (present->buffer_count < 2u || present->buffer_count > 3u) {
-							throw std::invalid_argument(
-								"Metal presentation buffer count must be two or three"
-							);
-						}
-						auto source = std::get_if<NS::SharedPtr<MTL::Texture>>(
-							&resources[present->source].get().impl
+				if (!native) {
+					throw std::invalid_argument(
+						"A Metal execution resource group uses another backend"
+					);
+				}
+				return *native;
+			}
+		);
+
+		if (
+			resources.size() != plan.bindings.resource_count ||
+			views.size() != plan.bindings.view_count ||
+			samplers.size() != plan.bindings.sampler_count ||
+			pipelines.size() != plan.bindings.pipeline_count ||
+			groups.size() != plan.bindings.resource_group_count
+		) {
+			throw std::invalid_argument("Metal execution binding count mismatch");
+		}
+		std::vector<std::vector<metal::PresentationWork>> presentations(
+			plan.batches.size()
+		);
+		std::vector<PlatformHandle> active_targets;
+		for (std::size_t batch_index = 0u; batch_index < plan.batches.size(); ++batch_index) {
+			auto const& batch = plan.batches[batch_index];
+			if (batch.id != batch_index) {
+				throw std::invalid_argument(
+					"Metal execution batch IDs must match storage indices"
+				);
+			}
+			std::ranges::for_each(
+				batch.dependencies,
+				[batch_index](std::size_t dependency) {
+					if (dependency >= batch_index) {
+						throw std::invalid_argument(
+							"Metal execution batches are not topologically ordered"
 						);
-						if (!source || !*source) {
-							throw std::invalid_argument(
-								"Metal presentation source must be a texture"
-							);
-						}
-						layer->setPixelFormat((*source)->pixelFormat());
-						layer->setDrawableSize(
-							CGSize{
-								static_cast<CGFloat>((*source)->width()),
-								static_cast<CGFloat>((*source)->height())
-							}
+					}
+				}
+			);
+			for (auto const& node : batch.nodes) {
+				for (auto const& command : node.commands) {
+					auto present = std::get_if<Present>(&command);
+					if (!present) {
+						continue;
+					}
+					if (
+						present->target >= presentation_targets.size() ||
+						present->source >= resources.size()
+					) {
+						throw std::invalid_argument("Metal presentation binding is invalid");
+					}
+					auto layer = presentation_targets[present->target];
+					if (!layer) {
+						throw std::invalid_argument("Metal presentation target is null");
+					}
+					if (std::ranges::find(active_targets, layer) != active_targets.end()) {
+						throw std::invalid_argument(
+							"Metal execution cannot present one target more than once"
 						);
-						layer->setFramebufferOnly(false);
-						layer->setMaximumDrawableCount(present->buffer_count);
+					}
+					active_targets.emplace_back(layer);
+					if (layer->device() != context->device.get()) {
+						layer->setDevice(context->device.get());
+					}
+					if (present->buffer_count < 2u || present->buffer_count > 3u) {
+						throw std::invalid_argument(
+							"Metal presentation buffer count must be two or three"
+						);
+					}
+					auto source = std::get_if<NS::SharedPtr<MTL::Texture>>(
+						&resources[present->source].get().impl
+					);
+					if (!source || !*source) {
+						throw std::invalid_argument(
+							"Metal presentation source must be a texture"
+						);
+					}
+					layer->setPixelFormat((*source)->pixelFormat());
+					layer->setDrawableSize(
+						CGSize{
+							static_cast<CGFloat>((*source)->width()),
+							static_cast<CGFloat>((*source)->height())
+						}
+					);
+					layer->setFramebufferOnly(false);
+					layer->setMaximumDrawableCount(present->buffer_count);
 #if TARGET_OS_OSX
-						layer->setDisplaySyncEnabled(present->vertical_sync);
+					layer->setDisplaySyncEnabled(present->vertical_sync);
 #endif // TARGET_OS_OSX
-						auto drawable = NS::RetainPtr(layer->nextDrawable());
-						if (!drawable) {
-							throw std::runtime_error("Metal failed to acquire the next drawable");
-						}
-						presentations[batch_index].emplace_back(
-							metal::PresentationWork{
-								present->source,
-								std::move(drawable)
-							}
-						);
+					auto drawable = NS::RetainPtr(layer->nextDrawable());
+					if (!drawable) {
+						throw std::runtime_error("Metal failed to acquire the next drawable");
 					}
+					presentations[batch_index].emplace_back(
+						metal::PresentationWork{
+							present->source,
+							std::move(drawable)
+						}
+					);
 				}
 			}
+		}
 
-			// Cancellation before anything is committed is reported through the shared
-			// state rather than by an unset token, so the wait has a terminal flag to see.
-			auto stopped_token = []() {
-				auto state = std::make_shared<metal::CompletionState>();
-				state->stopped.store(true, std::memory_order_release);
-				state->complete.store(true, std::memory_order_release);
-				return metal::CompletionToken{ {}, std::move(state) };
-			};
-			if (stop_token.stop_requested()) {
-				return MakeCompletionToken(stopped_token());
+		/// Cancellation before anything is committed is reported through the shared
+		/// state rather than by an unset token, so the wait has a terminal flag to see.
+		auto stopped_token = []() {
+			auto state = std::make_shared<metal::CompletionState>();
+			state->stopped.store(true, std::memory_order_release);
+			state->complete.store(true, std::memory_order_release);
+			return metal::CompletionToken{ {}, std::move(state) };
+		};
+		if (stop_token.stop_requested()) {
+			return MakeCompletionToken(stopped_token());
+		}
+
+		/// The state every command buffer's completed handler publishes into. It is
+		/// created before any handler is registered so a handler can never outlive it.
+		auto token_state = std::make_shared<metal::CompletionState>();
+		std::vector<NS::SharedPtr<MTL::CommandBuffer>> command_buffers;
+		try {
+			command_buffers.reserve(plan.batches.size());
+			for (std::size_t batch_index = 0u; batch_index < plan.batches.size(); ++batch_index) {
+				if (stop_token.stop_requested()) {
+					return MakeCompletionToken(stopped_token());
+				}
+				auto command_buffer = NS::RetainPtr(context->queue->commandBuffer());
+				if (!command_buffer) {
+					throw std::runtime_error("Metal failed to create a command buffer");
+				}
+				metal::Replayer replayer{
+					resources,
+					views,
+					pipelines,
+					groups,
+					presentations[batch_index],
+					command_buffer.get()
+				};
+				for (auto const& node : plan.batches[batch_index].nodes) {
+					for (auto const& command : node.commands) {
+						std::visit(replayer, command);
+					}
+				}
+				replayer.EndEncoders();
+				if (replayer.presentation_cursor != presentations[batch_index].size()) {
+					throw std::logic_error(
+						"Metal batch did not consume every prepared presentation"
+					);
+				}
+				command_buffers.emplace_back(std::move(command_buffer));
 			}
 
-			// The state every command buffer's completed handler publishes into. It is
-			// created before any handler is registered so a handler can never outlive it.
-			auto token_state = std::make_shared<metal::CompletionState>();
-			std::vector<NS::SharedPtr<MTL::CommandBuffer>> command_buffers;
-			try {
-				command_buffers.reserve(plan.batches.size());
-				for (std::size_t batch_index = 0u; batch_index < plan.batches.size(); ++batch_index) {
-					if (stop_token.stop_requested()) {
-						return MakeCompletionToken(stopped_token());
-					}
-					auto command_buffer = NS::RetainPtr(context->queue->commandBuffer());
-					if (!command_buffer) {
-						throw std::runtime_error("Metal failed to create a command buffer");
-					}
-					metal::Replayer replayer{
-						resources,
-						views,
-						pipelines,
-						groups,
-						presentations[batch_index],
-						command_buffer.get()
-					};
-					for (auto const& node : plan.batches[batch_index].nodes) {
-						for (auto const& command : node.commands) {
-							std::visit(replayer, command);
-						}
-					}
-					replayer.EndEncoders();
-					if (replayer.presentation_cursor != presentations[batch_index].size()) {
-						throw std::logic_error(
-							"Metal batch did not consume every prepared presentation"
-						);
-					}
-					command_buffers.emplace_back(std::move(command_buffer));
-				}
-
-				// Register every handler before the first commit: a committed command
-				// buffer can reach a terminal state immediately, and a handler added
-				// afterwards would never run, leaving the token incomplete forever.
-				//
-				// NOTE: unverified. Metal is excluded on this machine, so this handler
-				// cannot be compiled or exercised here. It captures only the shared state
-				// (never the token, and never a command buffer of its own), it never lets
-				// an exception escape into Metal's own thread, and it publishes completion
-				// through the state's mutex before notifying.
-				for (auto const& command_buffer : command_buffers) {
-					command_buffer->addCompletedHandler(
-						[token_state](MTL::CommandBuffer* completed) {
-							try {
-								if (completed->status() == MTL::CommandBufferStatusError) {
-									auto* failure = completed->error();
-									std::string message = "Metal command buffer failed";
-									if (failure && failure->localizedDescription()) {
-										message = failure->localizedDescription()->utf8String();
-									}
-									std::unique_lock<std::mutex> state_lock(token_state->mutex);
-									if (!token_state->error) {
-										token_state->error = std::make_exception_ptr(
-											std::runtime_error(message)
-										);
-									}
+			/// Register every handler before the first commit: a committed command
+			/// buffer can reach a terminal state immediately, and a handler added
+			/// afterwards would never run, leaving the token incomplete forever.
+			///
+			/// NOTE: unverified. Metal is excluded on this machine, so this handler
+			/// cannot be compiled or exercised here. It captures only the shared state
+			/// (never the token, and never a command buffer of its own), it never lets
+			/// an exception escape into Metal's own thread, and it publishes completion
+			/// through the state's mutex before notifying.
+			for (auto const& command_buffer : command_buffers) {
+				command_buffer->addCompletedHandler(
+					[token_state](MTL::CommandBuffer* completed) {
+						try {
+							if (completed->status() == MTL::CommandBufferStatusError) {
+								auto* failure = completed->error();
+								std::string message = "Metal command buffer failed";
+								if (failure && failure->localizedDescription()) {
+									message = failure->localizedDescription()->utf8String();
 								}
-							}
-							catch (...) {
 								std::unique_lock<std::mutex> state_lock(token_state->mutex);
 								if (!token_state->error) {
-									token_state->error = std::current_exception();
+									token_state->error = std::make_exception_ptr(
+										std::runtime_error(message)
+									);
 								}
 							}
-							{
-								std::unique_lock<std::mutex> state_lock(token_state->mutex);
-								token_state->complete.store(true, std::memory_order_release);
+						}
+						catch (...) {
+							std::unique_lock<std::mutex> state_lock(token_state->mutex);
+							if (!token_state->error) {
+								token_state->error = std::current_exception();
 							}
-							token_state->condition.notify_all();
 						}
-					);
-				}
-
-				std::ranges::for_each(
-					command_buffers,
-					[](auto const& command_buffer) {
 						{
-							command_buffer->commit();
+							std::unique_lock<std::mutex> state_lock(token_state->mutex);
+							token_state->complete.store(true, std::memory_order_release);
 						}
+						token_state->condition.notify_all();
 					}
 				);
 			}
-			catch (...) {
-				// Nothing was committed, or nothing can be observed any more. The command
-				// buffers are released and the failure is published here, because no
-				// completed handler will report it.
-				{
-					std::unique_lock<std::mutex> state_lock(token_state->mutex);
-					token_state->error = std::current_exception();
-					token_state->complete.store(true, std::memory_order_release);
-				}
-				token_state->condition.notify_all();
-				command_buffers.clear();
-			}
-			return MakeCompletionToken(
-				metal::CompletionToken{
-					std::move(command_buffers),
-					std::move(token_state)
+
+			std::ranges::for_each(
+				command_buffers,
+				[](auto const& command_buffer) {
+					{
+						command_buffer->commit();
+					}
 				}
 			);
 		}
-	};
+		catch (...) {
+			/// Nothing was committed, or nothing can be observed any more. The command
+			/// buffers are released and the failure is published here, because no
+			/// completed handler will report it.
+			{
+				std::unique_lock<std::mutex> state_lock(token_state->mutex);
+				token_state->error = std::current_exception();
+				token_state->complete.store(true, std::memory_order_release);
+			}
+			token_state->condition.notify_all();
+			command_buffers.clear();
+		}
+		return MakeCompletionToken(
+			metal::CompletionToken{
+				std::move(command_buffers),
+				std::move(token_state)
+			}
+		);
+
+	}
 
 } // namespace fyuu_rhi::execution
 #endif // defined(__APPLE__)

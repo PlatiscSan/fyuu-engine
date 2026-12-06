@@ -23,6 +23,8 @@ module fyuu_rhi:opengl_instance_egl;
 #if defined(__cpp_lib_modules)
 import std;
 #endif // defined(__cpp_lib_modules)
+import :log;
+import :cache;
 import :instance_factory;
 import :instance_dispatch;
 import :opengl_data;
@@ -133,8 +135,9 @@ namespace {
 		std::uint64_t generation;
 	};
 
-	template <class Instance>
-	ThreadContext CreateThreadContext(Instance const* instance) {
+
+
+	ThreadContext CreateThreadContext(fyuu_rhi::opengl::EGL const* instance) {
 		auto display = instance->display.get();
 #if defined(__ANDROID__)
 		if (!eglBindAPI(EGL_OPENGL_ES_API)) {
@@ -179,13 +182,11 @@ namespace {
 		};
 	}
 
-	template <class Instance>
-	ThreadContext& CurrentThreadContext(Instance const* instance) {
-		thread_local std::variant<std::monostate, ThreadContext> storage;
-		if (
-			std::holds_alternative<std::monostate>(storage) ||
-			std::get<ThreadContext>(storage).generation != instance->generation
-		) {
+	/// @brief This thread's drawable and context, engaged for the instance it currently serves.
+	thread_local std::optional<ThreadContext> s_thread_context;
+
+	ThreadContext& CurrentThreadContext(fyuu_rhi::opengl::EGL const* instance) {
+		if (!s_thread_context || s_thread_context->generation != instance->generation) {
 			auto current_display = eglGetCurrentDisplay();
 			if (current_display != EGL_NO_DISPLAY) {
 				(void)eglMakeCurrent(
@@ -195,14 +196,16 @@ namespace {
 					EGL_NO_CONTEXT
 				);
 			}
-			storage.emplace<std::monostate>();
-			storage.emplace<ThreadContext>(CreateThreadContext(instance));
+			s_thread_context.reset();
+			s_thread_context.emplace(CreateThreadContext(instance));
 		}
-		return std::get<ThreadContext>(storage);
+		return *s_thread_context;
 	}
 
-	template <class Instance>
-	Instance CreateEGLInstance() {
+	fyuu_rhi::opengl::EGL CreateEGLInstance(
+		fyuu_rhi::log::LoggerHandle log,
+		fyuu_rhi::cache::CacheHandle cache
+	) {
 		if (!gladLoadEGL()) {
 			throw std::runtime_error("Failed to load EGL functions");
 		}
@@ -268,12 +271,13 @@ namespace {
 		}
 
 		fyuu_rhi::opengl::InitializeOpenGL();
-		return {
-			std::move(display),
-			config,
-			std::move(surface),
-			std::move(context),
-			NextInstanceGeneration()
+		return fyuu_rhi::opengl::EGL{
+		    {std::move(log), std::move(cache), NextInstanceGeneration(),
+		     fyuu_rhi::opengl::WindowSystem::EGL},
+		    std::move(display),
+		    config,
+		    std::move(surface),
+		    std::move(context)
 		};
 	}
 
@@ -311,17 +315,21 @@ namespace fyuu_rhi::opengl {
 
 namespace fyuu_rhi {
 
-#if defined(__linux__) && !defined(__ANDROID__)
 	template <>
-	struct CreateInstance<opengl::EGLInstance> {
-		opengl::EGLInstance operator()() const {
-			return CreateEGLInstance<opengl::EGLInstance>();
+	struct CreateInstance<opengl::EGL> {
+		/// @brief Diagnostics handed over to the created instance.
+		fyuu_rhi::log::LoggerHandle log_handle;
+		/// @brief Cache handed over to the created instance.
+		fyuu_rhi::cache::CacheHandle cache_handle;
+
+		opengl::EGL operator()() {
+			return CreateEGLInstance(std::move(log_handle), std::move(cache_handle));
 		}
 	};
 
 	template <>
-	struct ShareContextOnCurrentThread<opengl::EGLInstance> {
-		opengl::EGLInstance const* instance;
+	struct ShareContextOnCurrentThread<opengl::EGL> {
+		opengl::EGL const* instance;
 
 		void operator()() const {
 			auto& context = CurrentThreadContext(instance);
@@ -337,53 +345,19 @@ namespace fyuu_rhi {
 	};
 
 	template <>
-	struct EnumeratePhysicalDevices<opengl::EGLInstance> {
-		opengl::EGLInstance const* instance;
+	struct EnumeratePhysicalDevices<opengl::EGL> {
+		opengl::EGL const* instance;
 
 		std::vector<PhysicalDevice> operator()() const {
 			std::vector<PhysicalDevice> physical_devices;
 			physical_devices.emplace_back(
-				MakePhysicalDevice(opengl::PhysicalDevice{ instance })
+				MakePhysicalDevice(opengl::PhysicalDevice{
+				    instance->log.get(), instance->cache.get(), instance
+				})
 			);
 			return physical_devices;
 		}
 	};
-#else
-	template <>
-	struct CreateInstance<opengl::Instance> {
-		opengl::Instance operator()() const {
-			return CreateEGLInstance<opengl::Instance>();
-		}
-	};
-
-	template <>
-	struct ShareContextOnCurrentThread<opengl::Instance> {
-		opengl::Instance const* instance;
-
-		void operator()() const {
-			auto& context = CurrentThreadContext(instance);
-			if (!eglMakeCurrent(
-				instance->display.get(),
-				context.surface.get(),
-				context.surface.get(),
-				context.context.get()
-			)) {
-				ThrowEGL("eglMakeCurrent");
-			}
-		}
-	};
-
-	template <>
-	struct EnumeratePhysicalDevices<opengl::Instance> {
-		opengl::Instance const* instance;
-
-		std::vector<PhysicalDevice> operator()() const {
-			std::vector<PhysicalDevice> physical_devices;
-			physical_devices.emplace_back(MakePhysicalDevice(opengl::PhysicalDevice{ instance }));
-			return physical_devices;
-		}
-	};
-#endif // defined(__linux__) && !defined(__ANDROID__)
 
 } // namespace fyuu_rhi
 #endif // defined(__linux__) || defined(__ANDROID__)

@@ -13,14 +13,15 @@ module;
 #include <span>
 #endif // !defined(__cpp_lib_modules)
 
-#include <frozen/unordered_map.h>
-
 module fyuu_rhi;
 #if defined(__cpp_lib_modules)
 import std;
 #endif // defined(__cpp_lib_modules)
+import :cache;
+import :context;
 import :core;
 import :instance;
+import :log;
 import :instance_dispatch;
 import :instance_factory;
 #if defined(__APPLE__) && !defined(__EMSCRIPTEN__)
@@ -47,184 +48,148 @@ import :opengl_instance_egl;
 import :webgpu_data;
 import :webgpu_instance;
 
-namespace fyuu_rhi {
-	bool IsInitialized() noexcept;
-}
-
 namespace {
-	/** @brief Inline native ownership and a stable public handle for one backend. */
-	template <class Native, fyuu_rhi::Backend Type> struct InstanceSlot {
-		std::optional<Native> native;
-		fyuu_rhi::Instance instance{Type};
-	};
-
-	/** @brief Stores each native backend at its actual size instead of repeating the largest variant. */
-	struct BackendInstances {
+	/** @brief The one backend root an instance owns; the variant holds exactly that backend. */
+	using NativeInstance = std::variant<
 #if defined(_WIN32) && !defined(__EMSCRIPTEN__)
-		InstanceSlot<fyuu_rhi::d3d12::Instance, fyuu_rhi::Backend::DirectX12> d3d12;
+	    fyuu_rhi::d3d12::Instance,
 #endif // defined(_WIN32) && !defined(__EMSCRIPTEN__)
 #if !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
-		InstanceSlot<fyuu_rhi::vulkan::Instance, fyuu_rhi::Backend::Vulkan> vulkan;
+	    fyuu_rhi::vulkan::Instance,
 #if defined(__linux__) && !defined(__ANDROID__)
-		/// @brief Only OpenGL's mutually exclusive window-system implementations share storage.
-		InstanceSlot<
-		    std::variant<fyuu_rhi::opengl::EGLInstance, fyuu_rhi::opengl::GLXInstance>,
-		    fyuu_rhi::Backend::OpenGL>
-		    opengl;
+	    fyuu_rhi::opengl::EGL,
+	    fyuu_rhi::opengl::GLX,
+#elif defined(__ANDROID__)
+	    fyuu_rhi::opengl::EGL,
 #else
-		InstanceSlot<fyuu_rhi::opengl::Instance, fyuu_rhi::Backend::OpenGL> opengl;
+	    fyuu_rhi::opengl::WGL,
 #endif // defined(__linux__) && !defined(__ANDROID__)
 #elif defined(__APPLE__) && !defined(__EMSCRIPTEN__)
-		InstanceSlot<fyuu_rhi::metal::Instance, fyuu_rhi::Backend::Metal> metal;
+	    fyuu_rhi::metal::Instance,
 #endif // !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
-		InstanceSlot<fyuu_rhi::webgpu::Instance, fyuu_rhi::Backend::WebGPU> webgpu;
-	};
+	    fyuu_rhi::webgpu::Instance>;
 
-	/**
-	 * @brief Suppresses native root destruction under DLL loader lock once for the whole registry.
-	 * @note The active member is constructed normally. Explicit Vulkan refresh runs outside
-	 * DLL teardown; other retained native roots remain alive until process reclamation.
-	 */
-	union InstanceStorage {
-		BackendInstances instances;
-
-		InstanceStorage() : instances{} {
-		}
-
-		~InstanceStorage() noexcept {
-		}
-	};
-
-	InstanceStorage storage;
-
-	/** @brief Creates a backend lazily without moving its stable handle or allocating a slot. */
-	template <class Native, fyuu_rhi::Backend Type>
-	fyuu_rhi::Instance& RequestSlot(InstanceSlot<Native, Type>* slot) {
-		if (!slot->native) {
-			slot->native.emplace(fyuu_rhi::CreateInstance<Native>{}());
-		}
-		return slot->instance;
-	}
-
-	/** @brief Passes the existing native address, or a typed null while its slot is retired. */
-	template <class Native, fyuu_rhi::Backend Type, class Function>
-	decltype(auto) VisitSlot(InstanceSlot<Native, Type> const* slot, Function&& Invoke) {
-		return Invoke(slot->native ? std::addressof(*slot->native) : nullptr);
-	}
-
-	/** @brief Dispatches through the backend identity rather than an oversized owning variant. */
+	/** @brief Visits the engaged backend root through the variant's own type. */
 	template <class Function>
-	decltype(auto) VisitInstance(fyuu_rhi::Backend backend, Function&& Invoke) {
+	decltype(auto) VisitInstance(NativeInstance& native, Function&& Invoke) {
+		return std::visit(
+		    [&Invoke]<class Native>(Native& root) -> decltype(auto) {
+			    return Invoke(std::addressof(root));
+		    },
+		    native
+		);
+	}
+
+	/** @brief Visits the engaged backend root through the variant's own type. */
+	template <class Function>
+	decltype(auto) VisitInstance(NativeInstance const& native, Function&& Invoke) {
+		return std::visit(
+		    [&Invoke]<class Native>(Native const& root) -> decltype(auto) {
+			    return Invoke(std::addressof(root));
+		    },
+		    native
+		);
+	}
+
+	/** @brief Binds the instance parameters and creates the requested backend root. */
+	NativeInstance CreateNativeRoot(
+	    fyuu_rhi::Backend backend,
+	    fyuu_rhi::InstanceDescriptor const& descriptor
+	) {
+		auto logger = fyuu_rhi::log::Acquire(descriptor.sink);
+		auto cache = fyuu_rhi::cache::Create(
+		    descriptor.application_name,
+		    descriptor.application_version,
+		    descriptor.engine_name,
+		    descriptor.engine_version,
+		    descriptor.cache_root
+		);
+		fyuu_rhi::BindContext(descriptor, logger.get());
 		switch (backend) {
 #if defined(_WIN32) && !defined(__EMSCRIPTEN__)
 			case fyuu_rhi::Backend::DirectX12:
-				return VisitSlot(&storage.instances.d3d12, Invoke);
+				return fyuu_rhi::CreateInstance<fyuu_rhi::d3d12::Instance>{
+				    std::move(logger), std::move(cache)
+				}();
 #endif // defined(_WIN32) && !defined(__EMSCRIPTEN__)
 #if !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
 			case fyuu_rhi::Backend::Vulkan:
-				return VisitSlot(&storage.instances.vulkan, Invoke);
+				return fyuu_rhi::CreateInstance<fyuu_rhi::vulkan::Instance>{
+				    std::move(logger), std::move(cache)
+				}();
 			case fyuu_rhi::Backend::OpenGL:
 #if defined(__linux__) && !defined(__ANDROID__)
-				if (!storage.instances.opengl.native) {
-					return Invoke(static_cast<fyuu_rhi::opengl::EGLInstance const*>(nullptr));
+				if (std::getenv("WAYLAND_DISPLAY") != nullptr) {
+					return fyuu_rhi::CreateInstance<fyuu_rhi::opengl::EGL>{
+					    std::move(logger), std::move(cache)
+					}();
 				}
-				return std::visit(
-				    [&Invoke](auto const& native) {
-					    return Invoke(&native);
-				    },
-				    *storage.instances.opengl.native
-				);
+				return fyuu_rhi::CreateInstance<fyuu_rhi::opengl::GLX>{
+				    std::move(logger), std::move(cache)
+				}();
+#elif defined(__ANDROID__)
+				return fyuu_rhi::CreateInstance<fyuu_rhi::opengl::EGL>{
+				    std::move(logger), std::move(cache)
+				}();
 #else
-				return VisitSlot(&storage.instances.opengl, Invoke);
+				return fyuu_rhi::CreateInstance<fyuu_rhi::opengl::WGL>{
+				    std::move(logger), std::move(cache)
+				}();
 #endif // defined(__linux__) && !defined(__ANDROID__)
-#elif defined(__APPLE__) && !defined(__EMSCRIPTEN__)
+#endif // !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
+#if defined(__APPLE__) && !defined(__EMSCRIPTEN__)
 			case fyuu_rhi::Backend::Metal:
-				return VisitSlot(&storage.instances.metal, Invoke);
-#endif // !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
+				return fyuu_rhi::CreateInstance<fyuu_rhi::metal::Instance>{
+				    std::move(logger), std::move(cache)
+				}();
+#endif // defined(__APPLE__) && !defined(__EMSCRIPTEN__)
 			case fyuu_rhi::Backend::WebGPU:
-				return VisitSlot(&storage.instances.webgpu, Invoke);
-			default:
-				throw std::invalid_argument("Requested RHI instance backend is not available");
-		}
-	}
-
-#if defined(_WIN32) && !defined(__EMSCRIPTEN__)
-	fyuu_rhi::Instance& RequestD3D12() {
-		return RequestSlot(&storage.instances.d3d12);
-	}
-#endif // defined(_WIN32) && !defined(__EMSCRIPTEN__)
-
-#if !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
-	fyuu_rhi::Instance& RequestVulkan() {
-		return RequestSlot(&storage.instances.vulkan);
-	}
-#elif defined(__APPLE__) && !defined(__EMSCRIPTEN__)
-	fyuu_rhi::Instance& RequestMetal() {
-		return RequestSlot(&storage.instances.metal);
-	}
-#endif // !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
-
-	fyuu_rhi::Instance& RequestWebGPU() {
 #if defined(_WIN32) && !defined(NDEBUG) && !defined(__EMSCRIPTEN__)
-		/// @brief Configure D3D12 debug validation before Dawn creates its first device.
-		(void)RequestD3D12();
+				/// @brief Enable D3D12 debug validation before Dawn creates its first device.
+				(void)fyuu_rhi::CreateInstance<fyuu_rhi::d3d12::Instance>{}();
 #endif // defined(_WIN32) && !defined(NDEBUG) && !defined(__EMSCRIPTEN__)
-		return RequestSlot(&storage.instances.webgpu);
-	}
-
-#if defined(__linux__) && !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
-	fyuu_rhi::Instance& RequestOpenGL() {
-		if (!storage.instances.opengl.native) {
-			if (fyuu_rhi::IsWayland()) {
-				storage.instances.opengl.native.emplace(
-				    std::in_place_type<fyuu_rhi::opengl::EGLInstance>,
-				    fyuu_rhi::CreateInstance<fyuu_rhi::opengl::EGLInstance>{}()
-				);
-			} else {
-				storage.instances.opengl.native.emplace(
-				    std::in_place_type<fyuu_rhi::opengl::GLXInstance>,
-				    fyuu_rhi::CreateInstance<fyuu_rhi::opengl::GLXInstance>{}()
-				);
-			}
+				return fyuu_rhi::CreateInstance<fyuu_rhi::webgpu::Instance>{
+				    std::move(logger), std::move(cache)
+				}();
+			default:
+				throw std::invalid_argument("Requested RHI backend is not available");
 		}
-		return storage.instances.opengl.instance;
 	}
-#elif !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
-	fyuu_rhi::Instance& RequestOpenGL() {
-		return RequestSlot(&storage.instances.opengl);
-	}
-#endif // defined(__linux__) && !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
 
 } // namespace
 
 namespace fyuu_rhi {
-	/**
-	 * @brief Retires the Vulkan root so the next request uses the current context metadata.
-	 * @note The host releases all Vulkan-derived objects before context reinitialization.
-	 * Retired inline ownership releases messenger, instance and dispatcher in member order.
+	/** @brief Inline state of one instance: the backend root and the handles it owns.
+	 * @note The logger and cache handles live inside the native instance, so there is a
+	 * single owner and every device keeps borrowing stable slot addresses.
 	 */
-	void RefreshVulkanInstance() {
-#if !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
-		auto retired = std::move(storage.instances.vulkan.native);
-		storage.instances.vulkan.native = std::nullopt;
-#endif // !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
+	struct InstanceImplementation {
+		/// @brief Backend root that owns its own diagnostics and cache handles.
+		NativeInstance native;
+	};
+	PhysicalDevices Instance::EnumeratePhysicalDevices() const {
+		if (!m_impl) {
+			return {};
+		}
+		return VisitInstance(
+		    m_impl->native,
+		    []<class Native>(Native const* native) -> PhysicalDevices {
+			    return PhysicalDevices{fyuu_rhi::EnumeratePhysicalDevices<Native>{native}()};
+		    }
+		);
 	}
 
-	std::vector<PhysicalDevice> Instance::EnumeratePhysicalDevices() const {
-		return VisitInstance(m_backend, []<class Native>(Native const* native) {
-			if (!native) {
-				return std::vector<PhysicalDevice>{};
-			}
-			return fyuu_rhi::EnumeratePhysicalDevices<Native>{native}();
-		});
-	}
-
-	void Instance::ShareContextOnThisThread() {
-		VisitInstance(m_backend, []<class Native>(Native const* native) {
-			if (native) {
-				ShareContextOnCurrentThread<Native>{native}();
-			}
-		});
+	/** @brief Rebinds diagnostics without moving the stable Logger slot. */
+	void Instance::RebindSink(log::Sink* sink) noexcept {
+		if (!m_impl) {
+			return;
+		}
+		VisitInstance(
+		    m_impl->native,
+		    [sink](auto* native) noexcept {
+			    log::Rebind(native->log, sink);
+		    }
+		);
 	}
 
 	std::span<Backend const> EnumerateBackends() noexcept {
@@ -243,47 +208,19 @@ namespace fyuu_rhi {
 		return backends;
 	}
 
-	Instance& RequestInstance(Backend backend) {
-		if (!IsInitialized()) {
-			throw std::runtime_error("RHI context is not initialized yet");
-		}
+	Instance::Instance(Backend backend, InstanceDescriptor const& descriptor) :
+	    m_impl(CreateNativeRoot(backend, descriptor)) {
+	}
 
-		using RequestFunction = Instance& (*)();
-#if defined(__EMSCRIPTEN__)
-		static constexpr frozen::unordered_map<Backend, RequestFunction, 1u> requests{
-		    {Backend::WebGPU, RequestWebGPU}
-		};
-#elif defined(_WIN32)
-		static constexpr frozen::unordered_map<Backend, RequestFunction, 4u> requests{
-		    {Backend::DirectX12, RequestD3D12},
-		    {Backend::Vulkan, RequestVulkan},
-		    {Backend::OpenGL, RequestOpenGL},
-		    {Backend::WebGPU, RequestWebGPU}
-		};
-#elif defined(__APPLE__)
-		static constexpr frozen::unordered_map<Backend, RequestFunction, 2u> requests{
-		    {Backend::Metal, RequestMetal},
-		    {Backend::WebGPU, RequestWebGPU}
-		};
-#elif defined(__linux__) && !defined(__ANDROID__)
-		static constexpr frozen::unordered_map<Backend, RequestFunction, 3u> requests{
-		    {Backend::Vulkan, RequestVulkan},
-		    {Backend::OpenGL, RequestOpenGL},
-		    {Backend::WebGPU, RequestWebGPU}
-		};
-#else
-		static constexpr frozen::unordered_map<Backend, RequestFunction, 3u> requests{
-		    {Backend::Vulkan, RequestVulkan},
-		    {Backend::OpenGL, RequestOpenGL},
-		    {Backend::WebGPU, RequestWebGPU}
-		};
-#endif // defined(_WIN32)
+	Instance::Instance(Instance&&) noexcept = default;
 
-		auto request = requests.find(backend);
-		if (request == requests.end()) {
-			throw std::invalid_argument("Requested RHI backend is not available");
-		}
-		return request->second();
+	Instance& Instance::operator=(Instance&&) noexcept = default;
+
+	Instance::~Instance() = default;
+
+	/** @brief Reports whether this instance owns a backend. */
+	Instance::operator bool() const noexcept {
+		return static_cast<bool>(m_impl);
 	}
 
 } // namespace fyuu_rhi

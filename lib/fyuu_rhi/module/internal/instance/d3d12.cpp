@@ -23,6 +23,8 @@ module fyuu_rhi:d3d12_instance;
 #if defined(__cpp_lib_modules)
 import std;
 #endif // defined(__cpp_lib_modules)
+import :log;
+import :cache;
 import :instance_dispatch;
 import :instance_factory;
 import :d3d12_data;
@@ -33,7 +35,12 @@ namespace fyuu_rhi {
 
 	template <>
 	struct CreateInstance<d3d12::Instance> {
-		d3d12::Instance operator()() const {
+		/// @brief Diagnostics handed over to the created instance.
+		fyuu_rhi::log::LoggerHandle log_handle;
+		/// @brief Cache handed over to the created instance.
+		fyuu_rhi::cache::CacheHandle cache_handle;
+
+		d3d12::Instance operator()() {
 			Microsoft::WRL::ComPtr<IDXGIFactory2> factory;
 			HRESULT result = CreateDXGIFactory2(
 #if defined(NDEBUG)
@@ -70,7 +77,11 @@ namespace fyuu_rhi {
 			dred_settings->SetAutoBreadcrumbsEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
 			dred_settings->SetPageFaultEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
 #endif // !defined(NDEBUG)
-			return { factory };
+			return {
+			    std::move(log_handle),
+			    std::move(cache_handle),
+			    factory
+			};
 		}
 	};
 
@@ -83,7 +94,9 @@ namespace fyuu_rhi {
 			Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter;
 			for (UINT index = 0u; instance->factory->EnumAdapters1(index, &adapter) != DXGI_ERROR_NOT_FOUND; ++index) {
 				if (adapter) {
-					physical_devices.emplace_back(MakePhysicalDevice(d3d12::PhysicalDevice{ std::move(adapter) }));
+					physical_devices.emplace_back(MakePhysicalDevice(d3d12::PhysicalDevice{
+					    instance->log.get(), instance->cache.get(), std::move(adapter)
+					}));
 				}
 			}
 			return physical_devices;

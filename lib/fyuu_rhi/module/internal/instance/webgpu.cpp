@@ -8,6 +8,8 @@ module;
 #include <cstdint>
 #include <array>
 
+#include <string_view>
+
 #include <format>
 #endif // !defined(__cpp_lib_modules)
 #if defined(_WIN32)
@@ -35,7 +37,12 @@ import :webgpu_data;
 
 namespace fyuu_rhi {
 	template <> struct CreateInstance<webgpu::Instance> {
-		webgpu::Instance operator()() const {
+		/// @brief Diagnostics handed over to the created instance.
+		fyuu_rhi::log::LoggerHandle log_handle;
+		/// @brief Cache handed over to the created instance.
+		fyuu_rhi::cache::CacheHandle cache_handle;
+
+		webgpu::Instance operator()() {
 			if (!wgpu::HasInstanceFeature(wgpu::InstanceFeatureName::TimedWaitAny)) {
 				throw std::runtime_error(
 				    "The WebGPU implementation does not support timed WaitAny"
@@ -55,9 +62,8 @@ namespace fyuu_rhi {
 			}
 			std::string runtime_search_path(system_directory.data(), system_directory_size);
 			runtime_search_path.push_back('\\');
-			char const* runtime_search_paths[]{runtime_search_path.c_str()};
+			std::string_view runtime_search_paths[]{runtime_search_path};
 			dawn::native::DawnInstanceDescriptor dawn_descriptor;
-			dawn_descriptor.additionalRuntimeSearchPathsCount = std::size(runtime_search_paths);
 			dawn_descriptor.additionalRuntimeSearchPaths = runtime_search_paths;
 #endif // defined(_WIN32)
 			wgpu::InstanceDescriptor desc{
@@ -68,7 +74,11 @@ namespace fyuu_rhi {
 			    .requiredFeatures = RequiredFeatures
 			};
 			auto instance = wgpu::CreateInstance(&desc);
-			return {std::move(instance)};
+			return {
+			    std::move(log_handle),
+			    std::move(cache_handle),
+			    std::move(instance)
+			};
 		}
 	};
 
@@ -98,34 +108,26 @@ namespace fyuu_rhi {
 				auto future = instance->impl.RequestAdapter(
 				    &options,
 				    wgpu::CallbackMode::AllowProcessEvents,
-				    [&adapter](
+				    [&adapter, log = instance->log.get()](
 				        wgpu::RequestAdapterStatus status,
 				        wgpu::Adapter result,
-#if defined(__EMSCRIPTEN__)
 				        wgpu::StringView message
-#else
-				        char const* message
-#endif // defined(__EMSCRIPTEN__)
 				    ) noexcept {
 					    if (status == wgpu::RequestAdapterStatus::Success) {
 						    adapter = std::move(result);
 						    return;
 					    }
 					    try {
-						    log::Error(
+						    log->Error(
 						        std::format(
 						            "WebGPU adapter request failed with status {}: {}",
 						            static_cast<std::uint32_t>(status),
-#if defined(__EMSCRIPTEN__)
 						            message.data ? std::string_view(message.data, message.length) :
 						                           "No diagnostic message"
-#else
-						            message ? message : "No diagnostic message"
-#endif // defined(__EMSCRIPTEN__)
 						        )
 						    );
 					    } catch (...) {
-						    log::Error("WebGPU adapter request failed");
+						    log->Error("WebGPU adapter request failed");
 					    }
 				    }
 				);
@@ -135,7 +137,9 @@ namespace fyuu_rhi {
 					throw std::runtime_error("Failed to request a WebGPU adapter");
 				}
 				physical_devices.emplace_back(
-				    MakePhysicalDevice(webgpu::PhysicalDevice{instance->impl, std::move(adapter)})
+				    MakePhysicalDevice(webgpu::PhysicalDevice{
+				        instance->log.get(), instance->cache.get(), instance->impl, std::move(adapter)
+				    })
 				);
 			}
 

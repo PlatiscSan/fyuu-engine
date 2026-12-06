@@ -7,6 +7,8 @@ module;
 
 #include <string_view>
 
+#include <source_location>
+
 #include <format>
 #endif // !defined(__cpp_lib_modules)
 #if !defined(__APPLE__)
@@ -32,8 +34,9 @@ namespace {
 		GLenum severity,
 		GLsizei length,
 		GLchar const* text,
-		void const*
+		void const* user_param
 	) noexcept {
+		auto* slot = static_cast<fyuu_rhi::log::Logger const*>(user_param);
 		try {
 			auto message = std::format(
 				"OpenGL [source=0x{:X}, type=0x{:X}, id={}, severity=0x{:X}]: {}",
@@ -44,21 +47,20 @@ namespace {
 				text ? std::string_view(text, static_cast<std::size_t>(length)) :
 					std::string_view{}
 			);
-			if (severity == GL_DEBUG_SEVERITY_HIGH) {
-				fyuu_rhi::log::Error(message);
-			}
-			else if (severity == GL_DEBUG_SEVERITY_MEDIUM) {
-				fyuu_rhi::log::Warning(message);
-			}
-			else if (severity == GL_DEBUG_SEVERITY_LOW) {
-				fyuu_rhi::log::Info(message);
-			}
-			else {
-				fyuu_rhi::log::Debug(message);
+			auto const level = severity == GL_DEBUG_SEVERITY_HIGH ?
+			    fyuu_rhi::log::Level::Error :
+			    severity == GL_DEBUG_SEVERITY_MEDIUM ?
+			    fyuu_rhi::log::Level::Warning :
+			    severity == GL_DEBUG_SEVERITY_LOW ? fyuu_rhi::log::Level::Info :
+			                                        fyuu_rhi::log::Level::Debug;
+			if (slot) {
+				slot->Write(level, message, std::source_location::current());
 			}
 		}
 		catch (...) {
-			fyuu_rhi::log::Error("Failed to format an OpenGL debug message");
+			if (slot) {
+				slot->Error("Failed to format an OpenGL debug message");
+			}
 		}
 	}
 
@@ -66,16 +68,23 @@ namespace {
 
 namespace fyuu_rhi::opengl {
 
+	/** @brief Loads the OpenGL entry points once per process. */
 	void InitializeOpenGL() {
 		if (!gladLoadGL()) {
 			throw std::runtime_error("Failed to load OpenGL functions");
 		}
+	}
+
+	/** @brief Routes this context's debug output to the slot native callbacks receive. */
+	void AttachDebugOutput(void* user_data) {
 #if !defined(NDEBUG)
 		if (GLAD_GL_KHR_debug || GLAD_GL_VERSION_4_3) {
 			glEnable(GL_DEBUG_OUTPUT);
 			glEnable(GL_DEBUG_OUTPUT_SYNCHRONOUS);
-			glDebugMessageCallback(DebugMessenger, nullptr);
+			glDebugMessageCallback(DebugMessenger, user_data);
 		}
+#else
+		(void)user_data;
 #endif // !defined(NDEBUG)
 	}
 

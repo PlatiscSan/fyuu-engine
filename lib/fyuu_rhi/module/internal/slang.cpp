@@ -129,6 +129,8 @@ namespace fyuu_rhi::pipeline {
 	struct SlangPipelineInterface {
 		/// @brief Owned resource binding reflection.
 		std::vector<SlangPipelineBinding> bindings;
+		/// @brief WebGPU (group, binding) locations used by the emitted entry points.
+		std::vector<std::pair<std::uint32_t, std::uint32_t>> webgpu_active_bindings;
 		/// @brief Owned vertex input reflection.
 		std::vector<SlangPipelineVertexInput> vertex_inputs;
 		/// @brief Owned fragment output reflection.
@@ -147,8 +149,8 @@ namespace fyuu_rhi::pipeline {
 		    interface.bindings,
 		    std::back_inserter(result),
 		    [](auto const& entry) {
-			    bool combined = entry.flags.Test(ResourceFlagBits::TextureBinding) &&
-			        entry.flags.Test(ResourceFlagBits::SamplerBinding);
+			    bool combined = entry.flags.Contains(ResourceFlagBits::TextureBinding) &&
+			        entry.flags.Contains(ResourceFlagBits::SamplerBinding);
 			    if (combined && entry.count != 1u) {
 				    throw std::invalid_argument(
 				        "Combined texture/sampler binding arrays are not supported"
@@ -203,20 +205,21 @@ namespace {
 		std::mutex mutex;
 		/// @brief Retired only while no compilation owns a child session or reflection object.
 		Slang::ComPtr<slang::IGlobalSession> global;
-	};
-
-	/** @brief Returns the process-local cache without constructing a Slang session. */
-	SlangCompilerState& CompilerState() {
-		static SlangCompilerState cache;
-		return cache;
-	}
+	} s_compiler_state;
 
 	/** @brief Emits Debug cache/session events without constructing a compiler session.
 	 * @note The DLL build tag is the SDK's session-independent version identity.
 	 * No teardown callback or DLL detach cleanup is introduced by diagnostics.
 	 */
-	void TraceSlangEvent(std::string_view event, std::string_view key = {}) noexcept {
+	void TraceSlangEvent(
+		fyuu_rhi::log::Logger* log,
+		std::string_view event,
+		std::string_view key = {}
+	) noexcept {
 #if !defined(NDEBUG)
+		if (!log) {
+			return;
+		}
 		try {
 #if defined(_WIN32)
 			PROCESS_MEMORY_COUNTERS_EX counters{};
@@ -227,7 +230,7 @@ namespace {
 			    )) {
 				throw std::runtime_error("Cannot sample Slang diagnostic process commitment");
 			}
-			fyuu_rhi::log::Debug(
+			log->Debug(
 			    std::format(
 			        "Slang diagnostic: event={}, version={}, key={}, pid={}, private_bytes={}",
 			        event,
@@ -238,7 +241,7 @@ namespace {
 			    )
 			);
 #else
-			fyuu_rhi::log::Debug(
+			log->Debug(
 			    std::format(
 			        "Slang diagnostic: event={}, version={}, key={}",
 			        event,
@@ -256,25 +259,30 @@ namespace {
 #endif // !defined(NDEBUG)
 	}
 	/// @brief Current disk schema; version and compiler build identity are always validated.
-	constexpr std::uint32_t CACHE_SCHEMA_VERSION = 9u;
+	constexpr std::uint32_t CACHE_SCHEMA_VERSION = 10u;
 
 	/** @brief Lazily creates the global compiler while the lifetime guard is held. */
-	slang::IGlobalSession* SlangGlobalUnderLock() {
-		auto& cache = CompilerState();
-		if (!cache.global) {
-			auto result = slang::createGlobalSession(cache.global.writeRef());
-			if (SLANG_FAILED(result) || !cache.global) {
+	slang::IGlobalSession* SlangGlobalUnderLock(fyuu_rhi::log::Logger* log) {
+		auto& global = s_compiler_state.global;
+		if (!global) {
+			auto result = slang::createGlobalSession(global.writeRef());
+			if (SLANG_FAILED(result) || !global) {
 				throw std::runtime_error(
 				    std::format("Failed to create Slang global session ({})", result)
 				);
 			}
-			TraceSlangEvent("global-created");
+			TraceSlangEvent(log, "global-created");
 		}
-		return cache.global.get();
+		return global.get();
 	}
 
 	/** @brief Reports SDK errors and preserves nonfatal compiler diagnostics. */
-	void Check(SlangResult result, slang::IBlob* diagnostics, std::string_view operation) {
+	void Check(
+		fyuu_rhi::log::Logger* log,
+		SlangResult result,
+		slang::IBlob* diagnostics,
+		std::string_view operation
+	) {
 		std::string_view message;
 		if (diagnostics && diagnostics->getBufferPointer() && diagnostics->getBufferSize() != 0) {
 			message = {
@@ -286,9 +294,10 @@ namespace {
 			throw std::runtime_error(std::format("{} failed ({}): {}", operation, result, message));
 		}
 		if (!message.empty()) {
-			fyuu_rhi::log::Warning(std::format("{}: {}", operation, message));
-		}
-	}
+			if (log) {
+				log->Warning(std::format("{}: {}", operation, message));
+			}
+		}	}
 
 	/** @brief Hashes string length and bytes so concatenated identifiers remain distinct. */
 	void HashString(boost::hash2::xxhash_64& hash, std::string_view value) {
@@ -381,6 +390,7 @@ namespace {
 	 * objects retire with compilation under the same lifetime guard.
 	 */
 	Slang::ComPtr<slang::ISession> CreateSession(
+	    fyuu_rhi::log::Logger* log,
 	    slang::TargetDesc const& target,
 	    fyuu_rhi::pipeline::SlangPipelineProgramDescriptor const& desc
 	) {
@@ -418,7 +428,7 @@ namespace {
 
 		auto reflection_target = target;
 		reflection_target.format = SLANG_SPIRV;
-		reflection_target.profile = SlangGlobalUnderLock()->findProfile("spirv_1_0");
+		reflection_target.profile = SlangGlobalUnderLock(log)->findProfile("spirv_1_0");
 		std::array targets{target, reflection_target};
 		slang::SessionDesc session_desc{};
 		session_desc.targets = targets.data();
@@ -435,9 +445,9 @@ namespace {
 		    SLANG_MATRIX_LAYOUT_COLUMN_MAJOR;
 
 		Slang::ComPtr<slang::ISession> created;
-		auto result = SlangGlobalUnderLock()->createSession(session_desc, created.writeRef());
-		Check(result, nullptr, "Creating Slang session");
-		TraceSlangEvent("session-created");
+		auto result = SlangGlobalUnderLock(log)->createSession(session_desc, created.writeRef());
+		Check(log, result, nullptr, "Creating Slang session");
+		TraceSlangEvent(log, "session-created");
 
 		return created;
 	}
@@ -482,13 +492,14 @@ namespace {
 	nlohmann::json SerializeInterface(fyuu_rhi::pipeline::SlangPipelineInterface const& interface) {
 		nlohmann::json result{
 		    {"bindings", nlohmann::json::array()},
+		    {"webgpu_active_bindings", interface.webgpu_active_bindings},
 		    {"vertex_inputs", nlohmann::json::array()},
 		    {"fragment_outputs", nlohmann::json::array()},
 		    {"push_constants", nlohmann::json::array()}
 		};
 		for (auto const& entry : interface.bindings) {
 			nlohmann::json flags = nlohmann::json::array();
-			auto words = entry.flags.Snapshot();
+			auto const& words = entry.flags.Words();
 			for (auto word : words) {
 				flags.push_back(word);
 			}
@@ -535,10 +546,11 @@ namespace {
 	/** @brief Restores the current interface schema without compatibility defaults. */
 	fyuu_rhi::pipeline::SlangPipelineInterface DeserializeInterface(nlohmann::json const& json) {
 		fyuu_rhi::pipeline::SlangPipelineInterface result;
+		result.webgpu_active_bindings = json.at("webgpu_active_bindings").get<decltype(result.webgpu_active_bindings)>();
 		for (auto const& item : json.at("bindings")) {
 			fyuu_rhi::pipeline::SlangPipelineBinding entry;
 			entry.name = item.at("name").get<std::string>();
-			auto words = entry.flags.Snapshot();
+			auto words = entry.flags.Words();
 			auto const& serialized_words = item.at("flags");
 			if (serialized_words.size() != words.size()) {
 				throw std::runtime_error("Pipeline interface flag word count mismatch");
@@ -546,7 +558,7 @@ namespace {
 			for (std::size_t index = 0; index < words.size(); ++index) {
 				words[index] = serialized_words[index].get<std::size_t>();
 			}
-			entry.flags.Assign(words);
+			entry.flags = fyuu_rhi::ResourceFlags{words};
 			entry.slot = item.at("binding").get<std::uint32_t>();
 			entry.space = item.at("space").get<std::uint32_t>();
 			entry.resource_slot = item.at("resource_binding").get<std::uint32_t>();
@@ -624,33 +636,36 @@ namespace {
 		    slang::BindingType::Unknown;
 		switch (binding_type) {
 			case slang::BindingType::Sampler:
-				flags.Set(fyuu_rhi::ResourceFlagBits::SamplerBinding);
+				flags.Add(fyuu_rhi::ResourceFlagBits::SamplerBinding);
 				return flags;
 			case slang::BindingType::ConstantBuffer:
 			case slang::BindingType::ParameterBlock:
 			case slang::BindingType::InlineUniformData:
-				flags.Set(fyuu_rhi::ResourceFlagBits::UniformBuffer);
+				flags.Add(fyuu_rhi::ResourceFlagBits::UniformBuffer);
 				return flags;
 			case slang::BindingType::Texture:
 			case slang::BindingType::InputRenderTarget:
-				flags.Set(fyuu_rhi::ResourceFlagBits::TextureBinding);
+				flags.Add(fyuu_rhi::ResourceFlagBits::TextureBinding);
 				return flags;
 			case slang::BindingType::MutableTexture:
-				flags.Set(fyuu_rhi::ResourceFlagBits::StorageBinding);
+				flags.Add(fyuu_rhi::ResourceFlagBits::StorageBinding);
 				return flags;
 			case slang::BindingType::TypedBuffer:
 			case slang::BindingType::RawBuffer:
-				flags.Set(fyuu_rhi::ResourceFlagBits::StorageBuffer);
-				flags.Set(fyuu_rhi::ResourceFlagBits::TextureBinding);
+				flags.Add(fyuu_rhi::ResourceFlagBits::StorageBuffer);
+				flags.Add(fyuu_rhi::ResourceFlagBits::TextureBinding);
 				return flags;
 			case slang::BindingType::MutableTypedBuffer:
 			case slang::BindingType::MutableRawBuffer:
-				flags.Set(fyuu_rhi::ResourceFlagBits::StorageBuffer);
-				flags.Set(fyuu_rhi::ResourceFlagBits::StorageBinding);
+				flags.Add(fyuu_rhi::ResourceFlagBits::StorageBuffer);
+				flags.Add(fyuu_rhi::ResourceFlagBits::StorageBinding);
 				return flags;
 			case slang::BindingType::CombinedTextureSampler:
-				flags.Set(fyuu_rhi::ResourceFlagBits::TextureBinding);
-				flags.Set(fyuu_rhi::ResourceFlagBits::SamplerBinding);
+				flags.Add(fyuu_rhi::ResourceFlagBits::TextureBinding);
+				flags.Add(fyuu_rhi::ResourceFlagBits::SamplerBinding);
+				return flags;
+			case slang::BindingType::RayTracingAccelerationStructure:
+				flags.Add(fyuu_rhi::ResourceFlagBits::AccelerationStructure);
 				return flags;
 			default:
 				break;
@@ -658,19 +673,19 @@ namespace {
 
 		switch (category) {
 			case slang::ParameterCategory::ConstantBuffer:
-				flags.Set(fyuu_rhi::ResourceFlagBits::UniformBuffer);
+				flags.Add(fyuu_rhi::ResourceFlagBits::UniformBuffer);
 				break;
 			case slang::ParameterCategory::SamplerState:
-				flags.Set(fyuu_rhi::ResourceFlagBits::SamplerBinding);
+				flags.Add(fyuu_rhi::ResourceFlagBits::SamplerBinding);
 				break;
 			case slang::ParameterCategory::ShaderResource:
 			case slang::ParameterCategory::UnorderedAccess: {
 				auto shape = leaf ? leaf->getResourceShape() & SLANG_RESOURCE_BASE_SHAPE_MASK :
 				                    SLANG_RESOURCE_NONE;
 				if (shape == SLANG_STRUCTURED_BUFFER || shape == SLANG_BYTE_ADDRESS_BUFFER) {
-					flags.Set(fyuu_rhi::ResourceFlagBits::StorageBuffer);
+					flags.Add(fyuu_rhi::ResourceFlagBits::StorageBuffer);
 				}
-				flags.Set(
+				flags.Add(
 				    category == slang::ParameterCategory::ShaderResource ?
 				        fyuu_rhi::ResourceFlagBits::TextureBinding :
 				        fyuu_rhi::ResourceFlagBits::StorageBinding
@@ -741,10 +756,10 @@ namespace {
 	/** @brief Selects the native register class from reflected access properties. */
 	slang::ParameterCategory ResourceCategory(fyuu_rhi::ResourceFlags const& flags) {
 		using Bits = fyuu_rhi::ResourceFlagBits;
-		if (flags.Test(Bits::UniformBuffer)) {
+		if (flags.Contains(Bits::UniformBuffer)) {
 			return slang::ParameterCategory::ConstantBuffer;
 		}
-		if (flags.Test(Bits::StorageBuffer) || flags.Test(Bits::StorageBinding)) {
+		if (flags.Contains(Bits::StorageBuffer) || flags.Contains(Bits::StorageBinding)) {
 			return slang::ParameterCategory::UnorderedAccess;
 		}
 		return slang::ParameterCategory::ShaderResource;
@@ -874,7 +889,7 @@ namespace {
 			}
 
 			auto flags = BindingFlags(category, variable->getTypeLayout());
-			if (flags.None()) {
+			if (flags.Empty()) {
 				continue;
 			}
 			auto slot = CheckedUint32(variable->getBindingIndex(), "resource binding");
@@ -936,7 +951,8 @@ namespace {
 	bool TryLoadCache(
 	    fs::path const& directory,
 	    std::string_view key,
-	    fyuu_rhi::shader::SlangProgramData& program
+	    fyuu_rhi::shader::SlangProgramData& program,
+	    fyuu_rhi::log::Logger* log
 	) {
 		try {
 			std::ifstream manifest_file(directory / "manifest.json", std::ios::binary);
@@ -1001,13 +1017,15 @@ namespace {
 			program = {std::move(loaded_entries), std::move(interface), std::move(reflection)};
 			return true;
 		} catch (std::exception const& error) {
-			fyuu_rhi::log::Warning(
-			    std::format(
-			        "Ignoring invalid Slang cache '{}': {}",
-			        directory.string(),
-			        error.what()
-			    )
-			);
+			if (log) {
+				log->Warning(
+				    std::format(
+				        "Ignoring invalid Slang cache '{}': {}",
+				        directory.string(),
+				        error.what()
+				    )
+				);
+			}
 			return false;
 		}
 	}
@@ -1028,7 +1046,8 @@ namespace {
 	    std::span<Slang::ComPtr<slang::IModule> const> modules,
 	    fyuu_rhi::pipeline::SlangPipelineProgramDescriptor const& descriptor,
 	    std::string_view cache_tag,
-	    fyuu_rhi::shader::SlangProgramData const& program
+	    fyuu_rhi::shader::SlangProgramData const& program,
+	    fyuu_rhi::log::Logger* log
 	) {
 		try {
 			nlohmann::json manifest{
@@ -1097,13 +1116,15 @@ namespace {
 			    std::as_bytes(std::span(serialized_manifest))
 			);
 		} catch (std::exception const& error) {
-			fyuu_rhi::log::Warning(
-			    std::format(
-			        "Failed to write Slang cache '{}': {}",
-			        directory.string(),
-			        error.what()
-			    )
-			);
+			if (log) {
+				log->Warning(
+				    std::format(
+				        "Failed to write Slang cache '{}': {}",
+				        directory.string(),
+				        error.what()
+				    )
+				);
+			}
 		}
 	}
 
@@ -1114,19 +1135,20 @@ namespace {
 	    char const* profile_name,
 	    fs::path const& cache_directory,
 	    std::string_view cache_key,
-	    std::string_view cache_tag
+	    std::string_view cache_tag,
+	    fyuu_rhi::log::Logger* log
 	) {
 		fyuu_rhi::shader::SlangProgramData program;
 		auto resolved_target = target;
 		if (profile_name && *profile_name != '\0') {
-			resolved_target.profile = SlangGlobalUnderLock()->findProfile(profile_name);
+			resolved_target.profile = SlangGlobalUnderLock(log)->findProfile(profile_name);
 			if (resolved_target.profile == SLANG_PROFILE_UNKNOWN) {
 				throw std::invalid_argument(
 				    std::format("Unknown Slang profile '{}'", profile_name)
 				);
 			}
 		}
-		auto session = CreateSession(resolved_target, desc);
+		auto session = CreateSession(log, resolved_target, desc);
 		Slang::ComPtr<slang::IBlob> diagnostics;
 		std::vector<Slang::ComPtr<slang::IModule>> modules;
 		std::vector<Slang::ComPtr<slang::IEntryPoint>> entries;
@@ -1141,9 +1163,9 @@ namespace {
 			    diagnostics.writeRef()
 			));
 			if (!module) {
-				Check(SLANG_FAIL, diagnostics, "Loading Slang module");
+				Check(log, SLANG_FAIL, diagnostics, "Loading Slang module");
 			}
-			Check(SLANG_OK, diagnostics, "Loading Slang module");
+			Check(log, SLANG_OK, diagnostics, "Loading Slang module");
 			components.push_back(module);
 			modules.push_back(std::move(module));
 		}
@@ -1157,7 +1179,7 @@ namespace {
 					break;
 				}
 			}
-			Check(result, diagnostics, std::format("Finding entry point '{}'", entry_desc.name));
+			Check(log, result, diagnostics, std::format("Finding entry point '{}'", entry_desc.name));
 			components.push_back(entry);
 			entries.push_back(std::move(entry));
 		}
@@ -1169,11 +1191,11 @@ namespace {
 		    composed.writeRef(),
 		    diagnostics.writeRef()
 		);
-		Check(result, diagnostics, "Composing Slang program");
+		Check(log, result, diagnostics, "Composing Slang program");
 
 		Slang::ComPtr<slang::IComponentType> linked_program;
 		result = composed->link(linked_program.writeRef(), diagnostics.writeRef());
-		Check(result, diagnostics, "Linking Slang program");
+		Check(log, result, diagnostics, "Linking Slang program");
 
 		program.entry_points.reserve(desc.entry_points.size());
 		for (std::size_t index = 0; index < desc.entry_points.size(); ++index) {
@@ -1185,6 +1207,7 @@ namespace {
 			    diagnostics.writeRef()
 			);
 			Check(
+			    log,
 			    result,
 			    diagnostics,
 			    std::format("Generating '{}'", desc.entry_points[index].name)
@@ -1199,25 +1222,62 @@ namespace {
 
 		auto reflection = linked_program->getLayout(1, diagnostics.writeRef());
 		if (!reflection) {
-			Check(SLANG_FAIL, diagnostics, "Reflecting Slang program");
+			Check(log, SLANG_FAIL, diagnostics, "Reflecting Slang program");
 		}
 		Slang::ComPtr<slang::IBlob> native_diagnostics;
 		auto native_layout = linked_program->getLayout(0, native_diagnostics.writeRef());
 		program.interface = ReflectInterface(reflection, native_layout, desc);
+		if (target.format == SLANG_WGSL) {
+			auto& active = program.interface.webgpu_active_bindings;
+			for (std::size_t index = 0; index < desc.entry_points.size(); ++index) {
+				Slang::ComPtr<slang::IMetadata> metadata;
+				result = linked_program->getEntryPointMetadata(
+				    static_cast<SlangInt>(index), 0, metadata.writeRef(), diagnostics.writeRef());
+				Check(log, result, diagnostics, "Querying WebGPU shader binding usage");
+				auto RecordUsedBinding = [&](std::uint32_t group, std::uint32_t slot) {
+					std::pair location{group, slot};
+					if (std::ranges::contains(active, location)) {
+						return;
+					}
+					bool used = false;
+					Check(
+					    log,
+					    metadata->isParameterLocationUsed(
+					        SLANG_PARAMETER_CATEGORY_DESCRIPTOR_TABLE_SLOT, group, slot, used
+					    ),
+					    nullptr,
+					    "Checking WebGPU shader binding usage"
+					);
+					if (used) {
+						active.emplace_back(location);
+					}
+				};
+				for (auto const& binding : program.interface.bindings) {
+					RecordUsedBinding(binding.space, binding.slot);
+					if (binding.flags.Contains(fyuu_rhi::ResourceFlagBits::TextureBinding) &&
+					    binding.flags.Contains(fyuu_rhi::ResourceFlagBits::SamplerBinding)) {
+						RecordUsedBinding(binding.space, binding.sampler_slot == binding.slot ?
+						    binding.slot + 1u : binding.sampler_slot);
+					}
+				}
+			}
+		}
 		Slang::ComPtr<ISlangBlob> reflection_blob;
 		result = reflection->toJson(reflection_blob.writeRef());
-		Check(result, nullptr, "Serializing Slang reflection");
+		Check(log, result, nullptr, "Serializing Slang reflection");
 		program.reflection_json.assign(
 		    static_cast<char const*>(reflection_blob->getBufferPointer()),
 		    reflection_blob->getBufferSize()
 		);
 
-		WriteCache(cache_directory, cache_key, modules, desc, cache_tag, program);
+		WriteCache(cache_directory, cache_key, modules, desc, cache_tag, program, log);
 		return program;
 	}
 
 	/** @brief Validates a request, attempts a session-free cache hit, then compiles on a miss. */
 	fyuu_rhi::shader::SlangProgramData BuildProgram(
+	    fyuu_rhi::cache::Cache& cache,
+	    fyuu_rhi::log::Logger* log,
 	    slang::TargetDesc const& target,
 	    fyuu_rhi::pipeline::SlangPipelineProgramDescriptor const& descriptor,
 	    std::string_view cache_tag,
@@ -1243,18 +1303,17 @@ namespace {
 		    target.format == SLANG_WGSL                 ? "webgpu" :
 		    target.format == SLANG_METAL                ? "metal" :
 		                                                  "other";
-		auto directory =
-		    fyuu_rhi::cache::GetCacheDirectory(key, backend, descriptor.modules.front().name);
-		std::unique_lock lock(CompilerState().mutex);
+		auto directory = cache.GetCacheDirectory(key, backend, descriptor.modules.front().name);
+		std::unique_lock lock(s_compiler_state.mutex);
 		fyuu_rhi::shader::SlangProgramData program;
-		if (TryLoadCache(directory, key, program)) {
-			TraceSlangEvent("cache-hit", key);
+		if (TryLoadCache(directory, key, program, log)) {
+			TraceSlangEvent(log, "cache-hit", key);
 			return program;
 		}
-		TraceSlangEvent("cache-miss", key);
-		TraceSlangEvent("compile-begin", key);
-		program = CompileProgram(target, descriptor, profile_name, directory, key, cache_tag);
-		TraceSlangEvent("compile-end", key);
+		TraceSlangEvent(log, "cache-miss", key);
+		TraceSlangEvent(log, "compile-begin", key);
+		program = CompileProgram(target, descriptor, profile_name, directory, key, cache_tag, log);
+		TraceSlangEvent(log, "compile-end", key);
 		return program;
 	}
 } // namespace
@@ -1262,13 +1321,13 @@ namespace {
 namespace fyuu_rhi::shader {
 
 	/** @brief Drains compilation and retires sessions before their global owner; reconstruction is lazy. */
-	void RefreshSlang() {
+	void RefreshSlang(fyuu_rhi::log::Logger* log) {
 		{
-			auto& cache = CompilerState();
+			auto& cache = s_compiler_state;
 			std::unique_lock lock(cache.mutex);
 			cache.global.setNull();
 		}
-		TraceSlangEvent("compiler-cache-refreshed");
+		TraceSlangEvent(log, "compiler-cache-refreshed");
 	}
 
 	/** @brief Immutable owned compilation output, restored from validated disk cache when possible. */
@@ -1279,11 +1338,13 @@ namespace fyuu_rhi::shader {
 	public:
 		/** @brief Loads or compiles a program without retaining compiler or reflection handles. */
 		SlangProgram(
+		    fyuu_rhi::cache::Cache& cache,
+		    fyuu_rhi::log::Logger* log,
 		    slang::TargetDesc const& target,
 		    fyuu_rhi::pipeline::SlangPipelineProgramDescriptor const& descriptor,
 		    std::string_view cache_tag,
 		    char const* profile_name = nullptr
-		) : m_data(BuildProgram(target, descriptor, cache_tag, profile_name)) {
+		) : m_data(BuildProgram(cache, log, target, descriptor, cache_tag, profile_name)) {
 		}
 
 		/// @brief Returns independent bytecode in requested entry-point order.

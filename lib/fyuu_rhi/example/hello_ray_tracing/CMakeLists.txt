@@ -1,0 +1,3 @@
+add_fyuu_rhi_graphics_example(
+	FyuuRHIHelloRayTracing HelloRayTracing.cpp hello_ray_tracing.slang
+)

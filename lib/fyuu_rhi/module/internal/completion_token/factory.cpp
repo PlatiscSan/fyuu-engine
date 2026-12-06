@@ -48,12 +48,18 @@ namespace fyuu_rhi::execution {
 	CompletionToken MakeCompletionToken(NativeCompletionToken&& native) {
 		return CompletionToken(
 			CompletionToken::ImplementationStorage(
-				std::in_place, std::forward<NativeCompletionToken>(native)
+				std::forward<NativeCompletionToken>(native)
 			)
 		);
 	}
 
 } // namespace fyuu_rhi::execution
 
+namespace plastic {
+	template class FastPimpl<
+	    fyuu_rhi::execution::CompletionTokenImplementation,
+	    fyuu_rhi::details::CompletionTokenStorageSize
+	>;
+} // namespace plastic
+
 /** @brief Emits completion-token storage operations with the complete native alternatives. */
-template class fyuu_rhi::details::FastPimpl<fyuu_rhi::execution::CompletionTokenImplementation, fyuu_rhi::details::CompletionTokenStorageSize>;

@@ -41,14 +41,14 @@ namespace fyuu_rhi {
 	/** @brief Validates and resolves attachment defaults without initializing GPU storage. */
 	TextureClearValue ResolveTextureClearValue(ResourceFlags const& flags, TextureClearValue const& value) {
 		using Bits = ResourceFlagBits;
-		if (!flags.Test(Bits::RenderAttachment) && !flags.Test(Bits::TransientAttachment)) {
+		if (!flags.Contains(Bits::RenderAttachment) && !flags.Contains(Bits::TransientAttachment)) {
 			if (!std::holds_alternative<std::monostate>(value)) {
 				throw std::invalid_argument("A clear default requires an attachment texture");
 			}
 			return {};
 		}
-		bool depth = flags.Test(Bits::D16Unorm) || flags.Test(Bits::D24UnormS8Uint) ||
-			flags.Test(Bits::D32Float) || flags.Test(Bits::D32FloatS8X24Uint);
+		bool depth = flags.Contains(Bits::D16Unorm) || flags.Contains(Bits::D24UnormS8Uint) ||
+			flags.Contains(Bits::D32Float) || flags.Contains(Bits::D32FloatS8X24Uint);
 		auto resolved = std::holds_alternative<std::monostate>(value) ?
 			(depth ? TextureClearValue{DepthStencilClearValue{}} : TextureClearValue{ColorClearValue{}}) : value;
 		if (depth) {
@@ -86,13 +86,12 @@ namespace fyuu_rhi {
 	};
 
 	/** @brief Emits inline-storage lifecycle operations where native template definitions are available. */
-	template class details::FastPimpl<ResourceImplementation, 192u>;
 
 	template <class NativeResource>
 	Resource MakeResource(NativeResource&& native, std::size_t size, ResourceFlags const& flags) {
 		return Resource(
 			Resource::ImplementationStorage(
-				std::in_place, size, flags, std::forward<NativeResource>(native)
+				size, flags, std::forward<NativeResource>(native)
 			)
 		);
 	}
@@ -107,9 +106,13 @@ namespace fyuu_rhi {
 		native.default_clear_value = ResolveTextureClearValue(flags, clear_value);
 		return Resource(
 			Resource::ImplementationStorage(
-				std::in_place, extent, flags, std::forward<NativeResource>(native)
+				extent, flags, std::forward<NativeResource>(native)
 			)
 		);
 	}
 
 } // namespace fyuu_rhi
+
+namespace plastic {
+	template class FastPimpl<fyuu_rhi::ResourceImplementation, 256u>;
+} // namespace plastic

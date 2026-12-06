@@ -1,0 +1,3 @@
+add_executable(FyuuRHIEnumerateDevices EnumerateDevices.cpp)
+target_link_libraries(FyuuRHIEnumerateDevices PRIVATE FyuuRHI)
+disable_rtti(FyuuRHIEnumerateDevices)

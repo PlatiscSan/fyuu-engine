@@ -63,44 +63,44 @@ namespace fyuu_rhi::d3d12 {
 		}
 		/// Retain the overwritten work until the existing destructor can retire it safely.
 		ManagedCommandList previous(std::move(*this));
-		owner = std::move(other.owner);
-		impl = std::move(other.impl);
-		descriptors = std::move(other.descriptors);
-		fence_value = std::exchange(other.fence_value, 0u);
-		is_open = std::exchange(other.is_open, false);
-		retention_demand = std::exchange(other.retention_demand, 0u);
+		m_owner = std::move(other.m_owner);
+		m_impl = std::move(other.m_impl);
+		m_descriptors = std::move(other.m_descriptors);
+		m_fence_value = std::exchange(other.m_fence_value, 0u);
+		m_is_open = std::exchange(other.m_is_open, false);
+		m_retention_demand = std::exchange(other.m_retention_demand, 0u);
 		return *this;
 	}
 
 	QueueContext::ManagedCommandList::~ManagedCommandList() noexcept {
 		try {
-			if (!owner || !impl) {
+			if (!m_owner || !m_impl) {
 				return;
 			}
 			if (
-				fence_value != 0u &&
-				owner->fence->GetCompletedValue() < fence_value
+				m_fence_value != 0u &&
+				m_owner->fence->GetCompletedValue() < m_fence_value
 			) {
 				WaitForFence(
-					owner->fence,
-					fence_value
+					m_owner->fence,
+					m_fence_value
 				);
 			}
-			if (is_open) {
-				(void)impl->Close();
+			if (m_is_open) {
+				(void)m_impl->Close();
 			}
 			/// @brief Pressure trims spare lists, never the next graph's working set.
 			/// A zero idle budget formerly destroyed every single-batch allocator.
 			auto limit = CommandListRetentionLimit(
-				retention_demand,
-				details::IdleRetentionLimit(retention_demand)
+				m_retention_demand,
+				details::IdleRetentionLimit(m_retention_demand)
 			);
-			std::unique_lock<std::mutex> lock(owner->command_lists_mutex);
-			while (owner->command_lists.size() > limit) {
-				owner->command_lists.pop_back();
+			std::unique_lock<std::mutex> lock(m_owner->command_lists_mutex);
+			while (m_owner->command_lists.size() > limit) {
+				m_owner->command_lists.pop_back();
 			}
-			if (owner->command_lists.size() < limit) {
-				owner->command_lists.emplace_back(std::move(impl));
+			if (m_owner->command_lists.size() < limit) {
+				m_owner->command_lists.emplace_back(std::move(m_impl));
 			}
 		}
 		catch (...) {
@@ -117,20 +117,20 @@ namespace fyuu_rhi::execution {
 		bool operator()() const noexcept {
 			for (auto& commands : token->command_lists) {
 				if (
-					!commands.impl ||
-					!commands.owner ||
-					commands.fence_value == 0u
+					!commands.m_impl ||
+					!commands.m_owner ||
+					commands.m_fence_value == 0u
 				) {
 					continue;
 				}
-				auto completed = commands.owner->fence->GetCompletedValue();
+				auto completed = commands.m_owner->fence->GetCompletedValue();
 				if (completed == FailedFence) {
 					// Detection happened here; the tracker names the reason and dumps the
 					// DRED data the debug settings captured. DRED detects nothing by
 					// itself, so this order is what the D3D12 documentation prescribes.
-					commands.owner->ReportRemoval();
+					commands.m_owner->ReportRemoval();
 					try {
-						auto device = d3d12::GetLogicalDevice(commands.owner->impl);
+						auto device = d3d12::GetLogicalDevice(commands.m_owner->impl);
 						d3d12::ThrowIfFailed(device->GetDeviceRemovedReason());
 					}
 					catch (...) {
@@ -138,10 +138,10 @@ namespace fyuu_rhi::execution {
 							token->exception = std::current_exception();
 						}
 					}
-					commands.owner.reset();
+					commands.m_owner.reset();
 					return true;
 				}
-				if (completed < commands.fence_value) {
+				if (completed < commands.m_fence_value) {
 					return false;
 				}
 			}
@@ -194,21 +194,21 @@ namespace fyuu_rhi::execution {
 				// spin.
 				for (auto const& commands : token->command_lists) {
 					if (
-						!commands.impl ||
-						!commands.owner ||
-						commands.fence_value == 0u
+						!commands.m_impl ||
+						!commands.m_owner ||
+						commands.m_fence_value == 0u
 					) {
 						continue;
 					}
-					if (commands.owner->fence->GetCompletedValue() >= commands.fence_value) {
+					if (commands.m_owner->fence->GetCompletedValue() >= commands.m_fence_value) {
 						continue;
 					}
 					try {
 						// Unlike the destructor path this must never wait forever, so the
 						// event timeout is finite.
 						(void)fyuu_rhi::d3d12::WaitForFenceFor(
-							commands.owner->fence,
-							commands.fence_value,
+							commands.m_owner->fence,
+							commands.m_fence_value,
 							WaitTimeoutMilliseconds
 						);
 					}

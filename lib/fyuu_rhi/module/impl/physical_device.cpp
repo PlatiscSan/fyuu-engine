@@ -3,6 +3,7 @@ module;
 #if !defined(__cpp_lib_modules)
 #include <stdexcept>
 #include <utility>
+#include <optional>
 #include <variant>
 #endif // !defined(__cpp_lib_modules)
 
@@ -44,6 +45,28 @@ namespace fyuu_rhi {
 			},
 			m_impl->native
 		);
+	}
+
+	PhysicalDevice::Capabilities PhysicalDevice::GetCapabilities() const {
+		if (!m_impl) {
+			return {};
+		}
+		return std::visit(
+			[]<class NativePhysicalDevice>(NativePhysicalDevice const& native) {
+				return GetPhysicalDeviceCapabilities<NativePhysicalDevice>{ &native }();
+			},
+			m_impl->native
+		);
+	}
+
+	std::optional<PhysicalDevice::MeshShaderLimits> PhysicalDevice::GetMeshShaderLimits() const {
+		if (!m_impl) {
+			return std::nullopt;
+		}
+		return std::visit(
+			[]<class NativePhysicalDevice>(NativePhysicalDevice const& native) {
+				return GetPhysicalDeviceMeshShaderLimits<NativePhysicalDevice>{&native}();
+			}, m_impl->native);
 	}
 
 	LogicalDevice PhysicalDevice::CreateLogicalDevice() const {

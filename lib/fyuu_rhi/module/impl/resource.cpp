@@ -39,22 +39,22 @@ namespace fyuu_rhi {
 	Resource::~Resource() noexcept = default;
 
 	void ResourceMapScope::Reset() noexcept {
-		if (m_unmap) {
-			m_unmap(m_context, ResourceDataRange{m_offset, m_size}, m_writable);
+		if (m_Unmap) {
+			m_Unmap(m_context, ResourceDataRange{m_offset, m_size}, m_writable);
 		}
 		m_context = nullptr;
 		m_data = nullptr;
 		m_offset = 0u;
 		m_size = 0u;
 		m_writable = false;
-		m_unmap = nullptr;
+		m_Unmap = nullptr;
 	}
 
 	ResourceMapScope::ResourceMapScope(ResourceMapScope&& other) noexcept :
 	    m_context(std::exchange(other.m_context, nullptr)),
 	    m_data(std::exchange(other.m_data, nullptr)), m_offset(std::exchange(other.m_offset, 0u)),
 	    m_size(std::exchange(other.m_size, 0u)), m_writable(std::exchange(other.m_writable, false)),
-	    m_unmap(std::exchange(other.m_unmap, nullptr)) {
+	    m_Unmap(std::exchange(other.m_Unmap, nullptr)) {
 	}
 
 	ResourceMapScope& ResourceMapScope::operator=(ResourceMapScope&& other) noexcept {
@@ -65,7 +65,7 @@ namespace fyuu_rhi {
 			m_offset = std::exchange(other.m_offset, 0u);
 			m_size = std::exchange(other.m_size, 0u);
 			m_writable = std::exchange(other.m_writable, false);
-			m_unmap = std::exchange(other.m_unmap, nullptr);
+			m_Unmap = std::exchange(other.m_Unmap, nullptr);
 		}
 		return *this;
 	}
@@ -91,6 +91,9 @@ namespace fyuu_rhi {
 	) {
 		if (!m_impl) {
 			throw std::runtime_error("Cannot create a view from an empty resource");
+		}
+		if (m_impl->flags.Contains(ResourceFlagBits::AccelerationStructure)) {
+			throw std::invalid_argument("Use FromAccelerationStructure to bind a TLAS");
 		}
 		return std::visit(
 		    [&]<class NativeResource>(NativeResource& native) {
@@ -151,8 +154,8 @@ namespace fyuu_rhi {
 		if (!size) {
 			throw std::invalid_argument("Textures cannot be mapped directly");
 		}
-		auto const readable = m_impl->flags.Test(ResourceBits::DeviceReadback);
-		auto const writable = m_impl->flags.Test(ResourceBits::HostVisible);
+		auto const readable = m_impl->flags.Contains(ResourceBits::DeviceReadback);
+		auto const writable = m_impl->flags.Contains(ResourceBits::HostVisible);
 		if (!readable && !writable) {
 			throw std::invalid_argument("A mapped buffer must be DeviceReadback or HostVisible");
 		}
@@ -169,11 +172,15 @@ namespace fyuu_rhi {
 		    range.size % MapSizeAlignment != 0u) {
 			throw std::invalid_argument("Map requires an eight-byte-aligned offset and a non-empty four-byte-aligned size");
 		}
-		return std::visit(
+		auto mapping = std::visit(
 		    [&]<class NativeResource>(NativeResource& native) {
 			    return MapResource<NativeResource>{&native}(range, writable && !readable);
 		    },
 		    m_impl->native
+		);
+		return ResourceMapScope(
+		    mapping.context, mapping.data, range.offset, range.size,
+		    writable && !readable, mapping.Unmap
 		);
 	}
 

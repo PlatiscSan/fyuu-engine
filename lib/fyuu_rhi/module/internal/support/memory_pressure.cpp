@@ -187,7 +187,10 @@ namespace fyuu_rhi::details {
     }
 
     /** @brief Emits exactly one Debug record per process-memory sample; failures do not escape. */
-    void LogProcessMemorySummary() noexcept {
+    void LogProcessMemorySummary(fyuu_rhi::log::Logger* log) noexcept {
+        if (!log) {
+            return;
+        }
         try {
             std::uint64_t bytes = 0u;
             std::uint64_t resident = 0u;
@@ -206,7 +209,7 @@ namespace fyuu_rhi::details {
             constexpr auto pid = 0u;
             constexpr auto primary = "unavailable";
 #endif // platform
-            log::Debug(
+            log->Debug(
                 std::format(
                     "RHI process memory summary: pid={} utc_ms={} available={} {}_bytes={} {}_mib={:.3f} resident_bytes={} resident_mib={:.3f} peak_resident_bytes={}",
                     pid,
@@ -235,10 +238,10 @@ namespace fyuu_rhi::details {
      * Stop-aware waiting permits prompt shutdown; it owns no backend objects.
      * Release builds do not create a thread or query process memory.
      */
-    void StartProcessMemorySummaries() noexcept {
+    void StartProcessMemorySummaries(fyuu_rhi::log::Logger* log) noexcept {
 #if !defined(NDEBUG) && !defined(__EMSCRIPTEN__)
         try {
-            static std::jthread worker([](std::stop_token stop) {
+            static std::jthread worker([log](std::stop_token stop) {
                 std::mutex mutex;
                 std::condition_variable_any condition;
                 std::unique_lock lock(mutex);
@@ -255,14 +258,16 @@ namespace fyuu_rhi::details {
                         break;
                     }
                     lock.unlock();
-                    LogProcessMemorySummary();
+                    LogProcessMemorySummary(log);
                     lock.lock();
                 }
             }
             );
             (void)worker;
         } catch (...) {
-            log::Warning("Cannot start the RHI process-memory summary worker");
+            if (log) {
+                log->Warning("Cannot start the RHI process-memory summary worker");
+            }
         }
 #endif // !defined(NDEBUG) && !defined(__EMSCRIPTEN__)
     }
