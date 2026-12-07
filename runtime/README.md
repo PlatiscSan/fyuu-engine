@@ -20,7 +20,6 @@ cmake --build cmake-build/runtime --config RelWithDebInfo --target FyuuRuntimeEx
 
 ```cmake
 set(FYUU_BUILD_EXAMPLES OFF)
-set(FYUU_BUILD_HOST OFF)
 add_subdirectory(path/to/FyuuEngine fyuu_engine)
 target_link_libraries(app PRIVATE FyuuEngine)
 include(path/to/FyuuEngine/cmake/disable_rtti.cmake)

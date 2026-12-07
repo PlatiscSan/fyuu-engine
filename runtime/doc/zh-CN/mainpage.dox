@@ -33,6 +33,9 @@ Lua、AngelScript 或两者。需要日志时启用 `Subsystem::Log`，用
 
 应用持有工厂返回的对象。使用场景、动画播放器或资源包时须保持其 Runtime 存活。
 
+同一个模块导出 @ref fyuu_engine::host::Application 模板，用于一起持有 Runtime 和事件处理回调。
+构造时传入窗口、事件处理回调和 Runtime 配置，再由应用在事件循环中调用 `PumpEvents()`。
+
 @section world 场景与放置对象
 
 @ref fyuu_engine::Runtime::CreateWorld 创建场景，并指定场景的重力、光照环境和分块尺寸。

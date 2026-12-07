@@ -34,6 +34,10 @@ The asset subsystem also enables scripting. Lua is selected by default. Set
 Keep the Runtime alive while its worlds, animation players, and asset packages are in use.
 The returned objects are owned by the application.
 
+The same module exports @ref fyuu_engine::host::Application for applications that want to own
+a Runtime alongside an event pump. Pass the window, the event pump, and the Runtime descriptor,
+then call `PumpEvents()` from the application's event loop.
+
 @section world World and placements
 
 @ref fyuu_engine::Runtime::CreateWorld creates a world with its own gravity, lighting environment,

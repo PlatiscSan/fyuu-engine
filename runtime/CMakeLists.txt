@@ -122,9 +122,10 @@ target_link_libraries(${PROJECT_NAME}
 		LibArchive::LibArchive
 		yaml-cpp::yaml-cpp
 		ozz_animation_offline
-		FyuuRHI)
-
-target_link_libraries(${PROJECT_NAME} PUBLIC Plastic)
+	PUBLIC
+		FyuuRHI
+		Plastic
+)
 
 
 set(FYUU_VERSION_VARIANT 0 CACHE STRING "FyuuEngine version variant")

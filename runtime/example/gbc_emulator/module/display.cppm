@@ -30,7 +30,7 @@ module;
 
 export module fyuu_gbc.display;
 import fyuu_gbc;
-import fyuu_host;
+import fyuu_engine;
 #if defined(__cpp_lib_modules)
 import std;
 #endif

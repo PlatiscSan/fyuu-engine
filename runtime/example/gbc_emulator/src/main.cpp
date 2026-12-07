@@ -46,7 +46,7 @@ import std;
 import fyuu_gbc;
 import fyuu_gbc.display;
 import fyuu_gbc.input;
-import fyuu_host;
+import fyuu_engine;
 
 namespace {
 	constexpr auto s_default_config_name = "fyuu-gbc.json";

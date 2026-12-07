@@ -26,7 +26,7 @@ target_sources(FyuuGBC
         ${gbc_internal_modules}
 )
 target_link_libraries(FyuuGBC
-    PRIVATE FyuuHost SDL3::SDL3 CLI11::CLI11 Boost::scope nlohmann_json::nlohmann_json)
+    PRIVATE FyuuEngine SDL3::SDL3 CLI11::CLI11 Boost::scope nlohmann_json::nlohmann_json)
 target_include_directories(FyuuGBC SYSTEM PRIVATE ${Stb_INCLUDE_DIR})
 add_custom_command(TARGET FyuuGBC POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory

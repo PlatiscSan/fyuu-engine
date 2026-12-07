@@ -43,7 +43,6 @@ check_cxx_source_compiles(
 
 option(FYUU_BUILD_STUDIO "Build Fyuu Studio" OFF)
 option(FYUU_BUILD_EXAMPLES "Build Fyuu examples" ON)
-option(FYUU_BUILD_HOST "Build Fyuu host facilities" ON)
 option(FYUU_BUILD_SCRIPT_TESTS "Build internal scripting integration tests" OFF)
 if(FYUU_BUILD_SCRIPT_TESTS)
     enable_testing()
@@ -115,12 +114,6 @@ add_subdirectory(lib/plastic)
 add_subdirectory(lib/fyuu_rhi)
 
 add_subdirectory(runtime)
-
-# Host facilities sit above the runtime and depend on it; the runtime never links them.
-if(FYUU_BUILD_HOST)
-    add_subdirectory(host)
-endif()
-
 
 if(FYUU_BUILD_STUDIO AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/studio/CMakeLists.txt")
     add_subdirectory(studio)
