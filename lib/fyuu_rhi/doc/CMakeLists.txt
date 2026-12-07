@@ -31,6 +31,7 @@ set(FYUU_RHI_DOCUMENTATION_SOURCES
 )
 
 set(DOXYGEN_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/en")
+set(DOXYGEN_OUTPUT_LANGUAGE English)
 doxygen_add_docs(
 	FyuuRHIDocumentation
 	${CMAKE_CURRENT_SOURCE_DIR}/mainpage.dox
@@ -39,6 +40,7 @@ doxygen_add_docs(
 )
 
 set(DOXYGEN_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/zh-CN")
+set(DOXYGEN_OUTPUT_LANGUAGE Chinese)
 doxygen_add_docs(
 	FyuuRHIDocumentationZhCN
 	${CMAKE_CURRENT_SOURCE_DIR}/mainpage.zh-CN.dox

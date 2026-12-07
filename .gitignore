@@ -415,5 +415,6 @@ FodyWeavers.xsd
 /build/
 /CMakeFiles/
 /vcpkg_installed/
+/cpp-header-order.local.md
 /external-model-textures.ppm
 /webgpu-model.ppm

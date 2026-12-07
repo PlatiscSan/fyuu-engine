@@ -6,7 +6,7 @@ on:
       - main
     paths:
       - .github/workflows/api-pages.yml
-      - conf/Doxyfile.runtime
+      - .github/api-pages/**
       - include/**
       - lib/fyuu_rhi/doc/**
       - lib/fyuu_rhi/module/**/*.cppm
@@ -41,13 +41,15 @@ jobs:
           mkdir -p build/rhi-api/en build/rhi-api/zh-CN
           doxygen lib/fyuu_rhi/doc/Doxyfile.en
           doxygen lib/fyuu_rhi/doc/Doxyfile.zh-CN
-          cp lib/fyuu_rhi/doc/index.html build/rhi-api/index.html
 
       - name: Generate FyuuRuntime API pages
         run: |
           mkdir -p build/rhi-api/runtime/en build/rhi-api/runtime/zh-CN
-          FYUU_RUNTIME_API_LOCALE=en FYUU_RUNTIME_API_LANGUAGE=English doxygen conf/Doxyfile.runtime
-          FYUU_RUNTIME_API_LOCALE=zh-CN FYUU_RUNTIME_API_LANGUAGE=Chinese doxygen conf/Doxyfile.runtime
+          FYUU_RUNTIME_API_LOCALE=en FYUU_RUNTIME_API_LANGUAGE=English doxygen runtime/doc/Doxyfile
+          FYUU_RUNTIME_API_LOCALE=zh-CN FYUU_RUNTIME_API_LANGUAGE=Chinese doxygen runtime/doc/Doxyfile
+
+      - name: Link documentation languages
+        run: cmake -DAPI_PAGES_DIR=build/rhi-api -P .github/api-pages/link-languages.cmake
 
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5
