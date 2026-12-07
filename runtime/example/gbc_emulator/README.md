@@ -1,22 +1,28 @@
 # FyuuGBC
 
-用 FyuuGBC 在桌面上运行 GB 和 GBC 卡带。支持无银行控制器的卡带和 MBC1、MBC2、MBC3、MBC5。右键点击画面查看键位，按 Esc 退出。
+[简体中文](README.zh-CN.md)
 
-## 启动
+FyuuGBC is a desktop Game Boy and Game Boy Color emulator. It supports cartridges without a memory bank controller and cartridges using MBC1, MBC2, MBC3, or MBC5.
 
-按[示例构建说明](../../README.zh-CN.md#构建和运行示例)配置 CMake。将 `demo.gbc` 换成卡带 ROM 的路径。
+## Run a cartridge
 
-```powershell
+Configure CMake, then build and run FyuuGBC from the repository root. [Runtime example setup](../../README.md#build-and-run-the-examples)
+
+```sh
 cmake --build cmake-build/runtime --config RelWithDebInfo --target FyuuGBC
-.\cmake-build\runtime\bin\RelWithDebInfo\FyuuGBC.exe demo.gbc
+./cmake-build/runtime/bin/FyuuGBC game.gbc
 ```
 
-在 Linux 和 macOS 上，可执行文件位于构建目录的 `bin/FyuuGBC`。
+Multi-config builds put the executable in `bin/RelWithDebInfo/`. The executable is named `FyuuGBC.exe` on Windows.
 
-## 键位和存档
+## Controls and saves
 
-首次启动时，FyuuGBC 在工作目录生成 `fyuu-gbc.json`。直接编辑这份配置即可自定义键位，也可通过 `--config player2.json` 选用另一份配置。
+The default controls are the arrow keys, X (A), Z (B), Enter (Start), Backspace (Select), and Esc (quit). Right-click the game screen to see the current bindings.
 
-带电池的卡带会把 RAM 保存到 ROM 旁边，例如 `demo.gbc.sav`。
+FyuuGBC loads bindings from `fyuu-gbc.json` in the working directory and creates it with the default bindings if needed.
 
-[Pan Docs](https://github.com/gbdev/pandocs) · [SM83 指令表](https://gbdev.io/gb-opcodes/optables/)
+```sh
+./cmake-build/runtime/bin/FyuuGBC --config player2.json game.gbc
+```
+
+Battery-backed RAM is saved beside the ROM, for example as `game.gbc.sav`.

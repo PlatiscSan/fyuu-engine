@@ -21,6 +21,6 @@ cmake --build cmake-build/runtime --config RelWithDebInfo --target FyuuRuntimeEx
 ```
 
 - 用第一人称相机探索程序生成的地形。[散步模拟器](runtime/example/walking_simulator/README.md)
-- 在桌面上运行 GB 和 GBC 卡带。[FyuuGBC](runtime/example/gbc_emulator/README.md)
+- 在桌面上运行 GB 和 GBC 卡带。[FyuuGBC](runtime/example/gbc_emulator/README.zh-CN.md)
 
 [许可证](LICENSE.txt)

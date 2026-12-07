@@ -18,17 +18,11 @@ cmake --build cmake-build/runtime --config RelWithDebInfo --target FyuuRuntimeEx
 
 ## Use Runtime in an application
 
-```cmake
-set(FYUU_BUILD_EXAMPLES OFF)
-add_subdirectory(path/to/FyuuEngine fyuu_engine)
-target_link_libraries(app PRIVATE FyuuEngine)
-include(path/to/FyuuEngine/cmake/disable_rtti.cmake)
-disable_rtti(app)
-```
-
-Add `import fyuu_engine;` to the application source.
+Link the application target to `FyuuEngine` and compile it and the standard library module with RTTI disabled.
 
 ```cpp
+import fyuu_engine;
+
 fyuu_engine::Runtime runtime({.application_name = "MyApp"});
 auto renderer = runtime.CreateRenderer();
 auto world = runtime.CreateWorld();

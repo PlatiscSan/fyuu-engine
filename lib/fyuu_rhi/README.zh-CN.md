@@ -23,13 +23,7 @@ cmake --build build --config RelWithDebInfo --target FyuuRHIExamples
 
 ## 接入应用
 
-```cmake
-add_subdirectory(path/to/fyuu_rhi fyuu_rhi)
-target_link_libraries(app PRIVATE FyuuRHI)
-target_compile_features(app PRIVATE cxx_std_23)
-include(path/to/fyuu_rhi/cmake/disable_rtti.cmake)
-disable_rtti(app)
-```
+应用目标链接 `FyuuRHI`，编译应用和标准库模块时关闭 RTTI。
 
 ```cpp
 import std;

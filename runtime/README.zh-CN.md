@@ -14,21 +14,15 @@ cmake --build cmake-build/runtime --config RelWithDebInfo --target FyuuRuntimeEx
 ```
 
 - 用第一人称相机探索程序生成的地形，行走时使用刚体碰撞。[散步模拟器](example/walking_simulator/README.md)
-- 在桌面应用中运行 GB 和 GBC 卡带，并用 Runtime 呈现画面。[FyuuGBC](example/gbc_emulator/README.md)
+- 在桌面应用中运行 GB 和 GBC 卡带，并用 Runtime 呈现画面。[FyuuGBC](example/gbc_emulator/README.zh-CN.md)
 
 ## 接入应用
 
-```cmake
-set(FYUU_BUILD_EXAMPLES OFF)
-add_subdirectory(path/to/FyuuEngine fyuu_engine)
-target_link_libraries(app PRIVATE FyuuEngine)
-include(path/to/FyuuEngine/cmake/disable_rtti.cmake)
-disable_rtti(app)
-```
-
-在应用源码中写 `import fyuu_engine;`。
+应用目标链接 `FyuuEngine`，编译应用和标准库模块时关闭 RTTI。
 
 ```cpp
+import fyuu_engine;
+
 fyuu_engine::Runtime runtime({.application_name = "MyApp"});
 auto renderer = runtime.CreateRenderer();
 auto world = runtime.CreateWorld();
