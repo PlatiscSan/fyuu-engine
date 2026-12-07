@@ -2,30 +2,63 @@
 
 [简体中文](README.zh-CN.md) · [API reference](https://platiscsan.github.io/fyuu-engine/en/html/)
 
-FyuuRHI is FyuuEngine’s C++23 rendering hardware interface. Applications write shaders in Slang and record draws, compute dispatches, ray tracing, and presentation in a command graph. The scheduler uses node dependencies and resource accesses to order and synchronize GPU work.
+FyuuRHI is a C++23 interface for submitting GPU work through Direct3D 12, Vulkan, OpenGL, Metal, and WebGPU. Build pipelines from Slang shaders and record draws, dispatches, ray tracing, and presentation in a command graph. The scheduler uses node dependencies and declared resource accesses to order and synchronize the work.
 
-Backends include Direct3D 12, Vulkan, OpenGL, Metal, and WebGPU.
+## Build and run the examples
 
-## Draw a triangle
-
-Use a compiler with C++23 modules support, CMake 4.2.3 or later, and vcpkg. Run these commands from the repository root with your vcpkg toolchain path.
+Run these commands from the FyuuRHI source directory with a C++23 compiler that supports modules, CMake 3.28 or later, and vcpkg.
 
 ```sh
-git submodule update --init -- lib/fyuu_rhi/external/metal-cpp
-cmake -S lib/fyuu_rhi -B cmake-build/rhi --toolchain path/to/vcpkg/scripts/buildsystems/vcpkg.cmake -DCMAKE_BUILD_TYPE=RelWithDebInfo -DFYUU_RHI_BUILD_EXAMPLES=ON
-cmake --build cmake-build/rhi --config RelWithDebInfo --target FyuuRHIExamples
-./cmake-build/rhi/bin/RelWithDebInfo/FyuuRHIHelloTriangle
+git submodule update --init -- external/metal-cpp
+cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE=path/to/vcpkg/scripts/buildsystems/vcpkg.cmake -DCMAKE_BUILD_TYPE=RelWithDebInfo -DFYUU_RHI_BUILD_EXAMPLES=ON
+cmake --build build --config RelWithDebInfo --target FyuuRHIExamples
+./build/bin/RelWithDebInfo/FyuuRHIEnumerateDevices
 ```
 
-The example shows how to create a graphics pipeline, record draw commands, and present the result in a window. [Hello Triangle](example/hello_triangle/HelloTriangle.cpp)
+- [Device enumeration](example/enumerate_devices/EnumerateDevices.cpp)
+- Record a graphics pass and present it to an SDL window. [FyuuRHIHelloTriangle](example/hello_triangle/HelloTriangle.cpp)
+- Generate a Mandelbrot image with a compute shader. [FyuuRHIHelloCompute](example/hello_compute/HelloCompute.cpp)
+- Generate a torus with a mesh shader and color its meshlets. [FyuuRHIHelloMesh](example/hello_mesh/HelloMesh.cpp)
+- Build acceleration structures and trace shadows and reflections. [FyuuRHIHelloRayTracing](example/hello_ray_tracing/HelloRayTracing.cpp)
 
-- List the adapters detected by each backend. [Device enumeration](example/enumerate_devices/EnumerateDevices.cpp)
-- Generate a torus with a mesh shader and outline each meshlet. [Hello Mesh](example/hello_mesh/HelloMesh.cpp)
-- Trace shadows and reflections from two boxes on a tiled floor. [Hello Ray Tracing](example/hello_ray_tracing/HelloRayTracing.cpp)
-- Generate a Mandelbrot fractal with a compute shader. [Hello Compute](example/hello_compute/HelloCompute.cpp)
+## Use FyuuRHI in an application
 
-## Integrate FyuuRHI into an application
+```cmake
+add_subdirectory(path/to/fyuu_rhi fyuu_rhi)
+target_link_libraries(app PRIVATE FyuuRHI)
+target_compile_features(app PRIVATE cxx_std_23)
+include(path/to/fyuu_rhi/cmake/disable_rtti.cmake)
+disable_rtti(app)
+```
 
-Link the CMake target `FyuuRHI` and write `import fyuu_rhi;` in your C++ source. [Usage guide](doc/mainpage.dox)
+```cpp
+import std;
+import fyuu_rhi;
+
+void SubmitBufferCopy(
+    fyuu_rhi::execution::CommandScheduler& scheduler,
+    fyuu_rhi::Resource source,
+    fyuu_rhi::Resource destination,
+    auto receiver
+) {
+    using namespace fyuu_rhi::execution;
+
+    auto graph = scheduler.schedule();
+    auto const input = graph.RegisterResource();
+    auto const output = graph.RegisterResource();
+    auto const size = source.GetBufferSize();
+    BufferRange const range{.size = size};
+
+    graph.CreateNode(QueueType::Transfer)
+        .Access({input, AccessMode::Read, ResourceUsage::CopySource, range})
+        .Access({output, AccessMode::Write, ResourceUsage::CopyDestination, range})
+        .Record(CopyBuffer{.source = input, .destination = output, .size = size});
+
+    auto operation = std::move(graph).connect(std::move(receiver));
+    operation.BindResource(input, std::move(source));
+    operation.BindResource(output, std::move(destination));
+    operation.start();
+}
+```
 
 [Apache License 2.0](LICENSE.txt)

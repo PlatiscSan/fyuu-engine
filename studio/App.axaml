@@ -7,14 +7,9 @@
 	RequestedThemeVariant="Dark">
 	<Application.Styles>
 		<FluentTheme />
+		<StyleInclude Source="avares://FyuuStudio/Styles/StudioTheme.axaml" />
 	</Application.Styles>
 	<Application.DataTemplates>
-		<DataTemplate DataType="{x:Type vm:StartPageViewModel}">
-			<views:StartPageView />
-		</DataTemplate>
-		<DataTemplate DataType="{x:Type vm:CreateProjectViewModel}">
-			<views:CreateProjectView />
-		</DataTemplate>
 		<DataTemplate DataType="{x:Type vm:EditorViewModel}">
 			<views:EditorView />
 		</DataTemplate>

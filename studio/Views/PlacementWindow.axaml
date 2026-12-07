@@ -1,0 +1,67 @@
+<Window xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="FyuuStudio.Views.PlacementWindow" Title="{Binding Title}" Width="480" Height="650"
+        CanResize="False" WindowStartupLocation="CenterOwner" Background="{DynamicResource StudioBackground}">
+  <Grid RowDefinitions="Auto,*,Auto" Margin="24">
+    <TextBlock Text="{Binding Title}" FontSize="22" FontWeight="SemiBold" Margin="0,0,0,20" />
+    <ScrollViewer Grid.Row="1">
+      <StackPanel Spacing="12">
+        <TextBlock Text="Name" />
+        <TextBox Text="{Binding Name}" />
+        <TextBlock Text="Position · X / Y / Z (W = 1)" />
+        <Grid ColumnDefinitions="*,8,*,8,*">
+          <NumericUpDown Value="{Binding X}" ShowButtonSpinner="False" />
+          <NumericUpDown Grid.Column="2" Value="{Binding Y}" ShowButtonSpinner="False" />
+          <NumericUpDown Grid.Column="4" Value="{Binding Z}" ShowButtonSpinner="False" />
+        </Grid>
+        <TextBlock Text="Rotation · quaternion X / Y / Z / W" />
+        <Grid ColumnDefinitions="*,8,*,8,*,8,*">
+          <NumericUpDown Value="{Binding RotationX}" ShowButtonSpinner="False" />
+          <NumericUpDown Grid.Column="2" Value="{Binding RotationY}" ShowButtonSpinner="False" />
+          <NumericUpDown Grid.Column="4" Value="{Binding RotationZ}" ShowButtonSpinner="False" />
+          <NumericUpDown Grid.Column="6" Value="{Binding RotationW}" ShowButtonSpinner="False" />
+        </Grid>
+        <StackPanel Spacing="12" IsVisible="{Binding IsCamera}">
+          <TextBlock Text="Projection" />
+          <ComboBox SelectedIndex="{Binding Projection}" HorizontalAlignment="Stretch">
+            <ComboBoxItem>Perspective</ComboBoxItem><ComboBoxItem>Orthographic</ComboBoxItem>
+          </ComboBox>
+          <StackPanel IsVisible="{Binding IsPerspective}" Spacing="8">
+            <TextBlock Text="Vertical field of view · degrees" />
+            <NumericUpDown Value="{Binding FieldOfView}" Minimum="1" Maximum="179" />
+          </StackPanel>
+          <StackPanel IsVisible="{Binding IsOrthographic}" Spacing="8">
+            <TextBlock Text="Orthographic size" />
+            <NumericUpDown Value="{Binding OrthographicSize}" Minimum="0.001" />
+          </StackPanel>
+          <Grid ColumnDefinitions="*,12,*">
+            <StackPanel Spacing="8"><TextBlock Text="Near clip" /><NumericUpDown Value="{Binding NearPlane}" Minimum="0.001" /></StackPanel>
+            <StackPanel Grid.Column="2" Spacing="8"><TextBlock Text="Far clip" /><NumericUpDown Value="{Binding FarPlane}" Minimum="0.002" /></StackPanel>
+          </Grid>
+        </StackPanel>
+        <StackPanel IsVisible="{Binding IsLight}" Spacing="10">
+          <TextBlock Text="Light type" />
+          <ComboBox SelectedIndex="{Binding LightType}" HorizontalAlignment="Stretch"><ComboBoxItem>Directional</ComboBoxItem><ComboBoxItem>Point</ComboBoxItem><ComboBoxItem>Spot</ComboBoxItem></ComboBox>
+          <TextBlock Text="Linear color · R / G / B" />
+          <Grid ColumnDefinitions="*,8,*,8,*">
+            <NumericUpDown Value="{Binding LightRed}" Minimum="0" ShowButtonSpinner="False" />
+            <NumericUpDown Grid.Column="2" Value="{Binding LightGreen}" Minimum="0" ShowButtonSpinner="False" />
+            <NumericUpDown Grid.Column="4" Value="{Binding LightBlue}" Minimum="0" ShowButtonSpinner="False" />
+          </Grid>
+          <TextBlock Text="{Binding IntensityLabel}" /><NumericUpDown Value="{Binding LightIntensity}" Minimum="0" />
+          <StackPanel IsVisible="{Binding IsLocalLight}" Spacing="8"><TextBlock Text="Range · metres" /><NumericUpDown Value="{Binding LightRange}" Minimum="0.001" /></StackPanel>
+          <StackPanel IsVisible="{Binding IsSpotLight}" Spacing="8">
+            <TextBlock Text="Inner / outer half-angle · degrees" />
+            <Grid ColumnDefinitions="*,8,*"><NumericUpDown Value="{Binding InnerAngleDegrees}" Minimum="0" Maximum="89.9" /><NumericUpDown Grid.Column="2" Value="{Binding OuterAngleDegrees}" Minimum="0" Maximum="89.9" /></Grid>
+          </StackPanel>
+          <CheckBox Content="Enabled" IsChecked="{Binding LightEnabled}" />
+          <TextBlock Text="Emission direction follows local +Z. World +Z points up." TextWrapping="Wrap" Opacity="0.65" />
+        </StackPanel>
+        <TextBlock Name="ValidationMessage" TextWrapping="Wrap" Foreground="#ED9090" />
+      </StackPanel>
+    </ScrollViewer>
+    <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="12" Margin="0,20,0,0">
+      <Button Content="Cancel" Click="CancelPlacement" />
+      <Button Content="Place" Classes="studioPrimary" Click="ConfirmPlacement" />
+    </StackPanel>
+  </Grid>
+</Window>

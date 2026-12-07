@@ -1,0 +1,180 @@
+/**
+@mainpage FyuuRuntime 对象使用指南
+
+@tableofcontents
+
+导入 `fyuu_engine` 后，可以创建场景、渲染输出、刚体、动画播放器和资源包。
+窗口由应用持有，应用决定何时更新场景和提交帧。
+
+@section runtime 创建 Runtime
+
+@ref fyuu_engine::RuntimeDescriptor 选择要启用的子系统。用 `next` 串接配置节点，
+每个节点使用与其类型对应的 @ref fyuu_engine::ConfigurationType 标签。
+节点为已选子系统提供配置，节点的存储须保持有效直到构造结束。
+应用名的存储须保持有效直到 @ref fyuu_engine::Runtime 销毁。
+
+@code{.cpp}
+import fyuu_engine;
+
+using namespace fyuu_engine;
+
+PhysicsOptions const physics{{ConfigurationType::Physics, nullptr}, 120.0f};
+Runtime runtime({
+    .subsystems = Subsystem::Physics | Subsystem::Animation | Subsystem::Asset,
+    .application_name = "SceneViewer",
+    .next = &physics
+});
+@endcode
+
+在 Android 上，通过 `RuntimeDescriptor::cache_root` 传入应用缓存目录的绝对路径。
+资源子系统会启用脚本，默认使用 Lua。通过 @ref fyuu_engine::ScriptOptions 可选择
+Lua、AngelScript 或两者。需要日志时启用 `Subsystem::Log`，用
+@ref fyuu_engine::LogOptions 配置各日志通道。
+
+应用持有工厂返回的对象。使用场景、动画播放器或资源包时须保持其 Runtime 存活。
+
+@section world 场景与放置对象
+
+@ref fyuu_engine::Runtime::CreateWorld 创建场景，并指定场景的重力、光照环境和分块尺寸。
+场景保存对象的注册，放置句柄负责其注册的生命周期。需要对象留在场景中时，保留对应的句柄。
+渲染时用场景分配的 ID 选择活动相机。活动相机须设置
+@ref fyuu_engine::PerspectiveProjection 或 @ref fyuu_engine::OrthographicProjection "OrthographicProjection"。
+
+@code{.cpp}
+auto world = runtime.CreateWorld();
+auto camera = world.PlaceCamera({.projection = PerspectiveProjection{}});
+camera.Activate();
+@endcode
+
+通过 @ref fyuu_engine::World::PlaceStaticGeometry 放置跨帧复用同一份源数据的几何体。
+@ref fyuu_engine::World::PlaceDynamicGeometry 允许在设定的容量内更新顶点和索引。
+更新与渲染提交读取同一个放置对象时须串行。首次使用的渲染器持有动态几何的 GPU 内容。
+换用渲染器之前，调用 @ref fyuu_engine::PlacedDynamicGeometry::RestoreInitialGeometry 恢复初始数据。
+
+用 @ref fyuu_engine::MaterialDescriptor 提供 Slang 源码、几何阶段、顶点属性和纹理绑定。
+材质接口参考列出了着色器的输入布局。@ref fyuu_engine::Environment 配置间接光照，
+直接光照由放置在场景中的灯光提供。
+
+@section render 渲染器、输出与视图
+
+@ref fyuu_engine::Runtime::CreateRenderer 创建拥有独立设备的渲染器。
+默认按 RHI 的优先顺序选用已编译的第一个后端。应用需要指定设备时，可选择后端，
+再通过 @ref fyuu_engine::DeviceSelection 指定适配器排序策略或能力要求。
+
+输出的尺寸以像素为单位，在创建时固定。`RenderOutputDescriptor::window` 为空时选择离屏输出。
+需要呈现到窗口时，传入原生窗口句柄，并保持句柄有效直到该输出的在途帧结束。
+像素尺寸改变后重新创建输出，后续视图使用新的输出 ID。
+
+@code{.cpp}
+auto renderer = runtime.CreateRenderer();
+
+constexpr auto width = 640u;
+constexpr auto height = 360u;
+auto output = renderer.CreateOutput({.width = width, .height = height});
+RenderView const views[]{
+    {
+        .camera_id = camera.GetID(),
+        .output_id = output.get(),
+        .viewport = {.width = width, .height = height}
+    }
+};
+@endcode
+
+向输出 ID 提交视图期间，保留对应的 @ref fyuu_engine::RenderOutput 句柄。
+每个 @ref fyuu_engine::RenderView 关联一个相机、输出和像素视口。
+同一次提交中的多个视图可以共用一个输出及其帧槽。
+
+@subsection completion 帧提交与完成
+
+@ref fyuu_engine::Renderer::Render 在调用期间采集场景与视图并发起提交。
+采集期间保持放置对象稳定，调用返回后即可复用场景与视图数组。
+每个输出的在途帧容量由 `RenderOutputDescriptor::frames_in_flight` 决定。
+所需输出的帧槽占满时，`Render()` 抛出 `std::runtime_error`。等已有帧完成后再向该输出提交。
+
+@code{.cpp}
+auto frame = renderer.Render(world, views);
+auto const result = co_await frame;
+@endcode
+
+可以保留 @ref fyuu_engine::RenderOperation "RenderOperation"，稍后再等待结果。一个未完成的操作可以挂起一个协程，
+该协程在渲染完成线程上恢复。保持协程存活直到操作完成，需要操作窗口时将工作派发到窗口线程。
+输入校验失败由 `Render()` 同步抛出，排队后的准备或 GPU 执行失败在等待结果时报告。
+释放操作对象后，已提交的工作继续执行。渲染器析构时会排空已提交的帧。
+
+CPU 读回使用 `RenderView::readback`。缓冲区存放紧密排列的 RGBA8，大小为输出宽度乘高度再乘四字节。
+输出格式须为 `R8G8B8A8Unorm` 或 `R8G8B8A8Srgb`。
+保持缓冲区有效并为渲染任务独占写入，直到操作完成。读回覆盖整个输出。
+
+@section archives 保存与载入场景
+
+@ref fyuu_engine::World::Serialize 返回的任务在被等待时开始执行，完成后交付存档字节。
+序列化期间保持场景稳定，
+并保留场景、放置句柄、序列化操作和等待它的协程，直到操作完成。
+动态几何以创建时的源数据写入存档。
+
+@code{.cpp}
+auto archive = co_await world.Serialize();
+auto loaded = runtime.DeserializeWorld(archive);
+@endcode
+
+@ref fyuu_engine::WorldInstance 持有载入的场景和放置句柄。渲染时使用 `loaded.world`，
+在使用这些对象期间保留 `loaded`。带动画的存档要求启用 `Subsystem::Animation`。
+将 `read_editor_data` 设为 `true` 可以取出存档中的编辑器数据。
+
+@section simulation 刚体仿真与动画
+
+启用 `Subsystem::Physics` 后，通过 @ref fyuu_engine::World::CreateRigidBody 创建刚体。
+Runtime 的更新线程按配置频率推进仿真。读取 @ref fyuu_engine::RigidBody 得到最近完成步的状态，
+修改在后续步生效。对同一刚体的修改须串行。
+
+@code{.cpp}
+auto body = world.CreateRigidBody({
+    .shape = PhysicsSphere{.radius = 0.5f},
+    .position = {0.0f, 0.0f, 3.0f}
+});
+@endcode
+
+用 @ref fyuu_engine::AnimationClipDescriptor 创建 @ref fyuu_engine::AnimationClip "AnimationClip"，
+通过 @ref fyuu_engine::Runtime::CreateAnimationPlayer 在更新线程开始采样。
+@ref fyuu_engine::AnimationBinding 可用单条轨道驱动放置对象的变换，也可用蒙皮权重变形动态几何。
+绑定自身会持有正在采样的播放状态。需要骨架刚体仿真时，同时启用物理和动画子系统。
+
+@section assets 资源包与脚本
+
+启用 `Subsystem::Asset` 后，@ref fyuu_engine::Runtime::CreateAssetPackage 会在指定路径
+打开或创建 ZIP 资源包。@ref fyuu_engine::AssetRecipe 指定文件系统中的脚本及传给入口的输入。
+脚本扩展名为 `.lua` 时使用 Lua，为 `.as` 时使用 AngelScript。
+
+下例的 `prepare.lua` 从输入表取出一个字段。
+
+@verbatim
+local inputs = ...
+return { width = inputs.width }
+@endverbatim
+
+@code{.cpp}
+auto package = runtime.CreateAssetPackage("scene-assets.zip");
+AssetRecipe const recipe{
+    .script = "prepare.lua",
+    .inputs = {{"width", 1024}}
+};
+auto asset = co_await package.Create("image_info", recipe);
+auto width_value = asset.Get("width");
+@endcode
+
+等待 @ref fyuu_engine::AssetCreation 获得已发布的 @ref fyuu_engine::Asset 或资源创建错误。
+资源包在析构时等待已受理的创建操作。资源包和创建操作的生命周期须在 Runtime 以内。
+读取已有资源时，用 @ref fyuu_engine::AssetPackage::WithAsset 按名称访问。
+回调在资源锁内执行，在回调内使用借用的访问对象，并按值交出结果。
+
+@section c_api C 接口
+
+C 接口从 @ref fyuu_runtime.h 开始。用 @ref Fyuu_CreateRuntime 注册一个活动实例。
+@ref Fyuu_WorldCreate 和 @ref Fyuu_RendererCreate 等工厂使用该实例。
+保留应用名的字节直到 @ref Fyuu_DestroyRuntime "Fyuu_DestroyRuntime"。检查 @ref Fyuu_Result "Fyuu_Result"，
+需要错误消息时传入 @ref Fyuu_ErrorBuffer "Fyuu_ErrorBuffer"。
+
+@ref Fyuu_RendererRender 返回提交状态。完成回调持有已完成的操作，有可能在提交函数返回前执行。
+通过 @ref Fyuu_RenderOperationGetResult 读取一次结果，再调用
+@ref Fyuu_RenderOperationDestroy 释放操作。销毁 Runtime 前，先释放依赖它的句柄并完成应用回调。
+*/

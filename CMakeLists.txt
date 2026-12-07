@@ -1,4 +1,4 @@
-﻿# CMakeList.txt : Top-level CMake project file, do global configuration
+# CMakeList.txt : Top-level CMake project file, do global configuration
 # and include sub-projects here.
 #
 cmake_minimum_required(VERSION 4.2.3)
@@ -19,7 +19,14 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 project(FyuuEngine)
-include(CTest)
+
+# Disable RTTI globally, including compiler-generated standard-library modules.
+if(MSVC)
+    string(APPEND CMAKE_CXX_FLAGS " /GR-")
+elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    string(APPEND CMAKE_CXX_FLAGS " -fno-rtti")
+endif()
+
 
 # Whether this toolchain can provide `import std;` for the experimental Vulkan-Hpp
 # C++ named module. clang + MSVC STL cannot, so the RHI Vulkan backend falls back
@@ -35,7 +42,12 @@ check_cxx_source_compiles(
 )
 
 option(FYUU_BUILD_STUDIO "Build Fyuu Studio" OFF)
-option(FYUU_BUILD_DESKTOP "Build the SDL3 desktop platform adapter" ON)
+option(FYUU_BUILD_EXAMPLES "Build Fyuu examples" ON)
+option(FYUU_BUILD_HOST "Build Fyuu host facilities" ON)
+option(FYUU_BUILD_SCRIPT_TESTS "Build internal scripting integration tests" OFF)
+if(FYUU_BUILD_SCRIPT_TESTS)
+    enable_testing()
+endif()
 
 # set(CMAKE_CXX_MODULE_STD 1)
 
@@ -75,6 +87,7 @@ if(MSVC)
         /wd4514 # Unreferenced inline function has been removed
         /wd4710 # Function not inlined
         /wd4711 # Function selected for automatic inline expansion
+        /wd4251 # Third-party DLL-exported types in vcpkg headers expose std members
         /bigobj # Enable large object files
         /utf-8 # Set source and execution character set to UTF-8
     )
@@ -98,13 +111,21 @@ endif()
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 add_subdirectory(lib/plastic)
+
 add_subdirectory(lib/fyuu_rhi)
+
 add_subdirectory(runtime)
 
-if(FYUU_BUILD_DESKTOP)
-    add_subdirectory(desktop)
+# Host facilities sit above the runtime and depend on it; the runtime never links them.
+if(FYUU_BUILD_HOST)
+    add_subdirectory(host)
 endif()
+
 
 if(FYUU_BUILD_STUDIO AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/studio/CMakeLists.txt")
     add_subdirectory(studio)
+endif()
+
+if(FYUU_BUILD_EXAMPLES AND NOT FYUU_BUILD_STUDIO)
+    add_subdirectory(runtime/example)
 endif()

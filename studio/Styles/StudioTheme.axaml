@@ -1,0 +1,77 @@
+<Styles xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <Styles.Resources>
+    <SolidColorBrush x:Key="StudioBackground">#191B1E</SolidColorBrush>
+    <SolidColorBrush x:Key="StudioPanel">#222428</SolidColorBrush>
+    <SolidColorBrush x:Key="StudioRaised">#2B2E33</SolidColorBrush>
+    <SolidColorBrush x:Key="StudioLine">#36393F</SolidColorBrush>
+    <SolidColorBrush x:Key="StudioText">#E6E8EB</SolidColorBrush>
+    <SolidColorBrush x:Key="StudioMuted">#A1A5AD</SolidColorBrush>
+    <SolidColorBrush x:Key="StudioAccent">#8FCEBD</SolidColorBrush>
+  </Styles.Resources>
+  <Style Selector="UserControl">
+    <Setter Property="FontFamily" Value="Segoe UI" />
+    <Setter Property="Foreground" Value="{DynamicResource StudioText}" />
+  </Style>
+  <Style Selector="Button.studioPrimary, Button.studioSecondary, Button.studioQuiet">
+    <Setter Property="Height" Value="34" />
+    <Setter Property="MinHeight" Value="0" />
+    <Setter Property="Padding" Value="14,0" />
+    <Setter Property="FontSize" Value="13" />
+    <Setter Property="CornerRadius" Value="4" />
+    <Setter Property="HorizontalContentAlignment" Value="Center" />
+    <Setter Property="VerticalContentAlignment" Value="Center" />
+  </Style>
+  <Style Selector="Button.studioPrimary">
+    <Setter Property="Background" Value="{DynamicResource StudioAccent}" />
+    <Setter Property="Foreground" Value="#142D25" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="BorderThickness" Value="0" />
+  </Style>
+  <Style Selector="Button.studioSecondary">
+    <Setter Property="Background" Value="{DynamicResource StudioRaised}" />
+    <Setter Property="Foreground" Value="{DynamicResource StudioText}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource StudioLine}" />
+    <Setter Property="BorderThickness" Value="1" />
+  </Style>
+  <Style Selector="Button.studioQuiet">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="Foreground" Value="{DynamicResource StudioMuted}" />
+    <Setter Property="BorderThickness" Value="0" />
+  </Style>
+  <Style Selector="Button.studioPrimary:pointerover /template/ ContentPresenter">
+    <Setter Property="Background" Value="#ADE0D1" />
+    <Setter Property="Foreground" Value="#142D25" />
+  </Style>
+  <Style Selector="Button.studioSecondary:pointerover /template/ ContentPresenter, Button.studioQuiet:pointerover /template/ ContentPresenter">
+    <Setter Property="Background" Value="#373B41" />
+    <Setter Property="Foreground" Value="{DynamicResource StudioText}" />
+  </Style>
+  <Style Selector="Button.studioPrimary:disabled, Button.studioSecondary:disabled, Button.studioQuiet:disabled">
+    <Setter Property="Opacity" Value="0.4" />
+  </Style>
+  <Style Selector="TextBlock.studioSection">
+    <Setter Property="FontSize" Value="12" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="Foreground" Value="{DynamicResource StudioText}" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+  </Style>
+  <Style Selector="TextBlock.studioMuted">
+    <Setter Property="FontSize" Value="12" />
+    <Setter Property="Foreground" Value="{DynamicResource StudioMuted}" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+  </Style>
+  <Style Selector="TextBox.studioField">
+    <Setter Property="Height" Value="42" />
+    <Setter Property="Padding" Value="12,0" />
+    <Setter Property="FontSize" Value="14" />
+    <Setter Property="VerticalContentAlignment" Value="Center" />
+    <Setter Property="Background" Value="#1C1E22" />
+    <Setter Property="Foreground" Value="{DynamicResource StudioText}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource StudioLine}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="4" />
+  </Style>
+  <Style Selector="TextBox.studioField:focus /template/ Border#PART_BorderElement">
+    <Setter Property="BorderBrush" Value="{DynamicResource StudioAccent}" />
+  </Style>
+</Styles>

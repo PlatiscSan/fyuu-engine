@@ -1,0 +1,13 @@
+{
+  "render": {
+    "shader": "struct Uniform {\n column_major float4x4 local_to_clip; float4 tint;\n column_major float4x4 local_to_world; column_major float4x4 normal_to_world; uint4 lighting;\n};\n[[vk::binding(0,0)]] ConstantBuffer<Uniform> object : register(b0,space0);\n[[vk::binding(0,1)]] RWByteAddressBuffer world_lights : register(u0,space1);\n[[vk::binding(1,0)]] Texture2D<float4> image : register(t1,space0);\n[[vk::binding(2,0)]] SamplerState image_sampler : register(s2,space0);\nstruct Output { float4 position : SV_Position; float3 world_position : TEXCOORD0; float3 normal : TEXCOORD1; float2 uv : TEXCOORD2; };\n[shader(\"vertex\")] Output vertex_main(float3 p : POSITION, float3 n : NORMAL, float2 uv : TEXCOORD0) {\n Output result; result.position=mul(object.local_to_clip,float4(p,1));\n result.world_position=mul(object.local_to_world,float4(p,1)).xyz;\n result.normal=mul(object.normal_to_world,float4(n,0)).xyz; result.uv=uv; return result;\n}\n/** @brief World ambient supplies indirect illumination; placed lights provide direct illumination. */\nfloat3 Illuminate(Output input) {\n float normal_length=dot(input.normal,input.normal);\n float3 normal=normal_length>1e-12 ? input.normal*rsqrt(normal_length) : float3(0,0,0);\n float3 illumination=asfloat(object.lighting.yzw);\n for(uint index=0;index<object.lighting.x;++index) {\n  uint offset=index*64;\n  float4 position_type=asfloat(world_lights.Load4(offset));\n  float4 direction_range=asfloat(world_lights.Load4(offset+16));\n  float4 color_intensity=asfloat(world_lights.Load4(offset+32));\n  float4 cone=asfloat(world_lights.Load4(offset+48));\n  float3 toward_light=-direction_range.xyz; float attenuation=1;\n  if(position_type.w>0.5) {\n   float3 delta=position_type.xyz-input.world_position;\n   float distance_squared=max(dot(delta,delta),1e-6);\n   float distance=sqrt(distance_squared); toward_light=delta/distance;\n   float cutoff=saturate(1-distance/direction_range.w);\n   attenuation=cutoff*cutoff/distance_squared;\n   if(position_type.w>1.5) {\n    float cosine=dot(-toward_light,direction_range.xyz);\n    attenuation*=cone.x>cone.y ? smoothstep(cone.y,cone.x,cosine) : step(cone.y,cosine);\n   }\n  }\n  illumination+=color_intensity.rgb*color_intensity.w*attenuation*max(dot(normal,toward_light),0);\n }\n return illumination;\n}\n[shader(\"fragment\")] float4 fragment_main(Output input) : SV_Target0 {\n float4 sampled=image.Sample(image_sampler,input.uv)*object.tint; if(sampled.a<0.5) discard;\n return float4(sampled.rgb*Illuminate(input),1.0);\n}\n",
+    "texture_bindings": [
+      {
+        "semantic": 1,
+        "slot": 1,
+        "sampler_slot": 2
+      }
+    ],
+    "world_lights": 2
+  }
+}

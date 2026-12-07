@@ -1,0 +1,194 @@
+/**
+@mainpage FyuuRuntime Object Guide
+
+@tableofcontents
+
+Import `fyuu_engine` to create scenes, renderer outputs, rigid bodies, animation players, and asset packages.
+The application owns its native windows and decides when to update its scene and submit frames.
+
+@section runtime Create a Runtime
+
+@ref fyuu_engine::RuntimeDescriptor selects the optional subsystems. Attach configuration nodes to
+`next` with the matching @ref fyuu_engine::ConfigurationType tags. The nodes provide overrides for
+the subsystems selected in the descriptor. Their storage must stay valid through construction.
+Keep the application name's storage alive until the @ref fyuu_engine::Runtime is destroyed.
+
+@code{.cpp}
+import fyuu_engine;
+
+using namespace fyuu_engine;
+
+PhysicsOptions const physics{{ConfigurationType::Physics, nullptr}, 120.0f};
+Runtime runtime({
+    .subsystems = Subsystem::Physics | Subsystem::Animation | Subsystem::Asset,
+    .application_name = "SceneViewer",
+    .next = &physics
+});
+@endcode
+
+On Android, supply an absolute application cache directory in `RuntimeDescriptor::cache_root`.
+The asset subsystem also enables scripting. Lua is selected by default. Set
+@ref fyuu_engine::ScriptOptions to select Lua, AngelScript, or both. For logging, enable
+`Subsystem::Log` and provide the desired channel outputs through @ref fyuu_engine::LogOptions.
+
+Keep the Runtime alive while its worlds, animation players, and asset packages are in use.
+The returned objects are owned by the application.
+
+@section world World and placements
+
+@ref fyuu_engine::Runtime::CreateWorld creates a world with its own gravity, lighting environment,
+and chunk size. The world holds scene registrations. The returned placement handles own their
+registrations, so keep each handle alive for as long as the object should remain in the scene.
+Render submission selects an active camera by its World-assigned ID. Give each active camera a
+@ref fyuu_engine::PerspectiveProjection or @ref fyuu_engine::OrthographicProjection.
+
+@code{.cpp}
+auto world = runtime.CreateWorld();
+auto camera = world.PlaceCamera({.projection = PerspectiveProjection{}});
+camera.Activate();
+@endcode
+
+Use @ref fyuu_engine::World::PlaceStaticGeometry for geometry whose source is reused across frames.
+@ref fyuu_engine::World::PlaceDynamicGeometry allows vertex and index updates within its declared
+capacities. Serialize those updates with render admission for the placement. The first renderer
+owns the dynamic GPU contents. Call
+@ref fyuu_engine::PlacedDynamicGeometry::RestoreInitialGeometry before rendering it on another renderer.
+
+Use @ref fyuu_engine::MaterialDescriptor to supply Slang source and its geometry stage, vertex
+attributes, and texture bindings. The material reference specifies the shader input layout.
+@ref fyuu_engine::Environment controls indirect lighting. Place lights separately for direct lighting.
+
+@section render Renderer, outputs, and views
+
+@ref fyuu_engine::Runtime::CreateRenderer creates a renderer with its own device. The default selects
+the first compiled backend in RHI's preference order. Choose a backend and a
+@ref fyuu_engine::DeviceSelection policy or capability requirement when the application needs a
+particular device.
+
+Create an output with fixed pixel dimensions. An empty `RenderOutputDescriptor::window` selects
+offscreen rendering. For presentation, supply the native window handle and keep it valid until
+the output's in-flight frames finish. Recreate the output when its pixel dimensions change, then
+use the new ID in subsequent views.
+
+@code{.cpp}
+auto renderer = runtime.CreateRenderer();
+
+constexpr auto width = 640u;
+constexpr auto height = 360u;
+auto output = renderer.CreateOutput({.width = width, .height = height});
+RenderView const views[]{
+    {
+        .camera_id = camera.GetID(),
+        .output_id = output.get(),
+        .viewport = {.width = width, .height = height}
+    }
+};
+@endcode
+
+Keep the @ref fyuu_engine::RenderOutput guard while submitting views to its ID. Each
+@ref fyuu_engine::RenderView pairs one camera with an output and a pixel viewport. Several views
+can use one output in a submission and share its frame slot.
+
+@subsection completion Frame submission and completion
+
+@ref fyuu_engine::Renderer::Render captures the world and views during the call and starts submission.
+Keep the placements stable during capture. The scene and view array can be reused after the call
+returns. Each output has a bounded pool sized by `RenderOutputDescriptor::frames_in_flight`.
+`Render()` throws `std::runtime_error` when a required output has no free slot. Allow a
+pending frame to finish before submitting to that output again.
+
+@code{.cpp}
+auto frame = renderer.Render(world, views);
+auto const result = co_await frame;
+@endcode
+
+The @ref fyuu_engine::RenderOperation can be held and awaited later. A pending operation can
+suspend one coroutine, which resumes on the completion delivery thread. Keep that coroutine
+alive until completion and dispatch any window work to the window thread. Validation failures
+are reported by `Render()`.
+Queued preparation and GPU failures reach the awaiting coroutine. Releasing the operation
+leaves its submitted work running. Renderer destruction drains submitted frames.
+
+For CPU readback, provide a tightly packed RGBA8 buffer in `RenderView::readback`. Its size
+must be the output width times height times four bytes. The output format must be
+`R8G8B8A8Unorm` or `R8G8B8A8Srgb`. Keep the buffer valid and available exclusively
+for writing until completion. Readback covers the whole output.
+
+@section archives Save and load a scene
+
+@ref fyuu_engine::World::Serialize prepares a task that starts when awaited and returns the archive bytes.
+Keep the world, its placements,
+the serialization operation, and its awaiting coroutine alive until completion. Keep the
+scene stable while it is being serialized. Dynamic geometry is saved from its creation source.
+
+@code{.cpp}
+auto archive = co_await world.Serialize();
+auto loaded = runtime.DeserializeWorld(archive);
+@endcode
+
+@ref fyuu_engine::WorldInstance owns the loaded world and its placement handles. Use
+`loaded.world` for rendering and retain `loaded` while using those objects. Animated archives
+require `Subsystem::Animation`. Pass `true` as `read_editor_data` to retain the opaque editor payload.
+
+@section simulation Physics and animation
+
+Enable `Subsystem::Physics` before calling @ref fyuu_engine::World::CreateRigidBody. The Runtime
+worker advances bodies at the configured fixed rate. @ref fyuu_engine::RigidBody reads report
+the latest completed step. Changes become visible on a later step. Serialize writes to one body.
+
+@code{.cpp}
+auto body = world.CreateRigidBody({
+    .shape = PhysicsSphere{.radius = 0.5f},
+    .position = {0.0f, 0.0f, 3.0f}
+});
+@endcode
+
+Create an @ref fyuu_engine::AnimationClip from an @ref fyuu_engine::AnimationClipDescriptor and
+use @ref fyuu_engine::Runtime::CreateAnimationPlayer to start sampling it on the update worker.
+An @ref fyuu_engine::AnimationBinding can drive a placement transform from one track or deform
+dynamic geometry through skin weights. The binding retains playback independently of the player
+handle. Enable physics as well as animation to use rig simulation.
+
+@section assets Asset packages and scripts
+
+With `Subsystem::Asset` enabled, @ref fyuu_engine::Runtime::CreateAssetPackage opens an existing
+package ZIP or creates one at the given path. @ref fyuu_engine::AssetRecipe names a script file
+on the filesystem and supplies the inputs passed to its entry point. The extension selects
+Lua (`.lua`) or AngelScript (`.as`).
+
+This `prepare.lua` returns a field from its input table.
+
+@verbatim
+local inputs = ...
+return { width = inputs.width }
+@endverbatim
+
+@code{.cpp}
+auto package = runtime.CreateAssetPackage("scene-assets.zip");
+AssetRecipe const recipe{
+    .script = "prepare.lua",
+    .inputs = {{"width", 1024}}
+};
+auto asset = co_await package.Create("image_info", recipe);
+auto width_value = asset.Get("width");
+@endcode
+
+Awaiting @ref fyuu_engine::AssetCreation yields the published @ref fyuu_engine::Asset or reports
+the creation failure. The package waits for admitted creations during destruction. Keep
+the package and any creation operation within the Runtime's lifetime. Use
+@ref fyuu_engine::AssetPackage::WithAsset to access an existing asset by name. The callback
+runs under the asset lock. Return owned values and keep the borrowed access inside the callback.
+
+@section c_api C interface
+
+@ref fyuu_runtime.h starts the C interface. @ref Fyuu_CreateRuntime registers the single active
+C instance. Factories such as @ref Fyuu_WorldCreate and @ref Fyuu_RendererCreate use that instance.
+Keep the application name's bytes valid until @ref Fyuu_DestroyRuntime. Check @ref Fyuu_Result
+and use @ref Fyuu_ErrorBuffer for a diagnostic message.
+
+For rendering, @ref Fyuu_RendererRender returns the submission status. Its completion callback
+owns the completed operation and can be invoked before the submit call returns. Read the result
+once with @ref Fyuu_RenderOperationGetResult and release the operation with
+@ref Fyuu_RenderOperationDestroy. Release dependent handles and finish application callbacks
+before destroying the Runtime.
+*/

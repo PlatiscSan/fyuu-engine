@@ -374,3 +374,46 @@ FodyWeavers.xsd
 
 # claude
 .claude
+
+# Local test/probe fixtures, standalone diagnostics, and generated output
+[Tt]est/
+[Tt]ests/
+[Pp]robe/
+[Pp]robes/
+*-test/
+*-tests/
+*-probe/
+*-probes/
+*_test/
+*_tests/
+*Test/
+*Tests/
+*_probe/
+*_probes/
+*Probe/
+*Probes/
+[Tt]est_*
+[Tt]est-*
+[Tt]est*.*
+*-test.*
+*-tests.*
+*_test.*
+*_tests.*
+*Test.*
+*Tests.*
+[Pp]robe_*
+[Pp]robe-*
+[Pp]robe*.*
+*-probe.*
+*-probes.*
+*_probe.*
+*_probes.*
+*Probe.*
+*Probes.*
+!/runtime/tests/
+!/runtime/tests/**
+/build/
+/CMakeFiles/
+/vcpkg_installed/
+/external-model-textures.ppm
+/webgpu-model.ppm

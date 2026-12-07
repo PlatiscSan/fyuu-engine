@@ -1,0 +1,66 @@
+{
+  "$schema": "https://raw.githubusercontent.com/microsoft/vcpkg-tool/main/docs/vcpkg.schema.json",
+  "name": "fyuuengine",
+  "version-semver": "0.1.0",
+  "builtin-baseline": "504152f3f2a9fc3290c4214d05ff641be2c9b4c1",
+  "dependencies": [
+    "angelscript",
+    "boost-headers",
+    "boost-hash2",
+    "boost-locale",
+    "boost-multi-index",
+    "boost-scope",
+    "boost-lockfree",
+    "cli11",
+    "entt",
+    {
+      "name": "d3d12-memory-allocator",
+      "platform": "windows"
+    },
+    "dawn",
+    {
+      "name": "directx-dxc",
+      "platform": "windows"
+    },
+    {
+      "name": "directx-headers",
+      "platform": "windows"
+    },
+    {
+      "name": "directxtk12",
+      "platform": "windows"
+    },
+    "frozen",
+    "hwloc",
+    "joltphysics",
+    {
+      "name": "libarchive",
+      "default-features": false
+    },
+    "lua",
+    "nlohmann-json",
+    {
+      "name": "pkgconf",
+      "host": true
+    },
+    "sdl3",
+    "shader-slang",
+    "spdlog",
+    "spirv-cross",
+    "stb",
+    "tbb",
+    "vulkan",
+    "vulkan-memory-allocator",
+    "yaml-cpp",
+    {
+      "name": "wil",
+      "platform": "windows"
+    }
+  ],
+  "overrides": [
+    {
+      "name": "angelscript",
+      "version": "2.38.0"
+    }
+  ]
+}

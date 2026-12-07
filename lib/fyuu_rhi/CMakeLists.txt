@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.28)
-project(FyuuRHI VERSION 1.0.0 LANGUAGES CXX)
+project(FyuuRHI VERSION 1.0.0 LANGUAGES C CXX)
 
 option(FYUU_RHI_BUILD_DOCUMENTATION "Build FyuuRHI API documentation with Doxygen" OFF)
 option(FYUU_RHI_BUILD_EXAMPLES "Build FyuuRHI examples" OFF)
@@ -17,6 +17,9 @@ if(PROJECT_IS_TOP_LEVEL)
 	elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
 		string(APPEND CMAKE_CXX_FLAGS " -fno-rtti")
 	endif()
+endif()
+
+if(NOT TARGET Plastic)
 	add_subdirectory(../plastic plastic)
 endif()
 

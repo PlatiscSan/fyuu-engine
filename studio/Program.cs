@@ -5,15 +5,13 @@ namespace FyuuStudio;
 internal static class Program
 {
 	[STAThread]
-	public static void Main(string[] arguments)
+	public static int Main(string[] arguments)
 	{
-		BuildAvaloniaApp().StartWithClassicDesktopLifetime(arguments);
+		return BuildAvaloniaApp().StartWithClassicDesktopLifetime(arguments);
 	}
 
 	private static AppBuilder BuildAvaloniaApp()
 	{
-		return AppBuilder
-			.Configure<StudioApplication>()
-			.UsePlatformDetect();
+		return AppBuilder.Configure<StudioApplication>().UsePlatformDetect();
 	}
 }

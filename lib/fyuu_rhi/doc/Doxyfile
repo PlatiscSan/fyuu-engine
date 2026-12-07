@@ -1,5 +1,5 @@
 PROJECT_NAME           = FyuuRHI
-PROJECT_BRIEF          = "FyuuEngine rendering hardware interface"
+PROJECT_BRIEF          = "Cross-platform rendering hardware interface"
 
 EXTRACT_ALL            = YES
 EXTRACT_PRIVATE        = NO

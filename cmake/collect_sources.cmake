@@ -1,6 +1,6 @@
 function(collect_sources base_dir group_name)
 
-    file(GLOB_RECURSE sources
+    file(GLOB_RECURSE sources CONFIGURE_DEPENDS
         "${base_dir}/*.cpp"
         "${base_dir}/*.cxx"
         "${base_dir}/*.cc"

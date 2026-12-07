@@ -1,0 +1,46 @@
+<Window xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="FyuuStudio.Views.CreateWorldWindow" Title="{Binding Title}" Width="480" SizeToContent="Height"
+        CanResize="False" WindowStartupLocation="CenterOwner" Background="{DynamicResource StudioBackground}">
+  <StackPanel Margin="24" Spacing="16">
+    <TextBlock Text="{Binding Title}" FontSize="22" FontWeight="SemiBold" />
+    <StackPanel Spacing="8">
+      <TextBlock Text="Square chunk edge · world units" FontWeight="SemiBold" />
+      <NumericUpDown Value="{Binding ChunkSize}" IsEnabled="{Binding CanEditChunkSize}" Minimum="0.001" Increment="1" FormatString="0.###" ShowButtonSpinner="False" />
+      <TextBlock Text="Chunk origins are their centers in world coordinates." Foreground="{DynamicResource StudioMuted}" FontSize="12" TextWrapping="Wrap" />
+    </StackPanel>
+    <StackPanel Spacing="8">
+      <TextBlock Text="Gravity · m/s²" FontWeight="SemiBold" />
+      <TextBlock Text="World coordinates · +Z upward" Foreground="{DynamicResource StudioMuted}" FontSize="12" />
+      <Grid ColumnDefinitions="*,12,*,12,*" RowDefinitions="Auto,Auto">
+        <TextBlock Text="X" /><TextBlock Grid.Column="2" Text="Y" /><TextBlock Grid.Column="4" Text="Z" />
+        <NumericUpDown Name="GravityXInput" Grid.Row="1" Value="{Binding GravityX}" Increment="0.1" FormatString="0.###" ShowButtonSpinner="False" />
+        <NumericUpDown Grid.Row="1" Grid.Column="2" Value="{Binding GravityY}" Increment="0.1" FormatString="0.###" ShowButtonSpinner="False" />
+        <NumericUpDown Grid.Row="1" Grid.Column="4" Value="{Binding GravityZ}" Increment="0.1" FormatString="0.###" ShowButtonSpinner="False" />
+      </Grid>
+    </StackPanel>
+    <StackPanel Spacing="8" IsEnabled="{Binding IsHemisphere}">
+      <TextBlock Text="Sky radiance · linear RGB" FontWeight="SemiBold" />
+      <Grid ColumnDefinitions="*,12,*,12,*" RowDefinitions="Auto,Auto">
+        <TextBlock Text="R" /><TextBlock Grid.Column="2" Text="G" /><TextBlock Grid.Column="4" Text="B" />
+        <NumericUpDown Grid.Row="1" Value="{Binding Red}" Minimum="0" Increment="0.05" FormatString="0.###" ShowButtonSpinner="False" />
+        <NumericUpDown Grid.Row="1" Grid.Column="2" Value="{Binding Green}" Minimum="0" Increment="0.05" FormatString="0.###" ShowButtonSpinner="False" />
+        <NumericUpDown Grid.Row="1" Grid.Column="4" Value="{Binding Blue}" Minimum="0" Increment="0.05" FormatString="0.###" ShowButtonSpinner="False" />
+      </Grid>
+    </StackPanel>
+    <StackPanel Spacing="8" IsEnabled="{Binding IsHemisphere}">
+      <TextBlock Text="Ground radiance · linear RGB" FontWeight="SemiBold" />
+      <Grid ColumnDefinitions="*,12,*,12,*" RowDefinitions="Auto,Auto">
+        <TextBlock Text="R" /><TextBlock Grid.Column="2" Text="G" /><TextBlock Grid.Column="4" Text="B" />
+        <NumericUpDown Grid.Row="1" Value="{Binding GroundRed}" Minimum="0" Increment="0.05" FormatString="0.###" ShowButtonSpinner="False" />
+        <NumericUpDown Grid.Row="1" Grid.Column="2" Value="{Binding GroundGreen}" Minimum="0" Increment="0.05" FormatString="0.###" ShowButtonSpinner="False" />
+        <NumericUpDown Grid.Row="1" Grid.Column="4" Value="{Binding GroundBlue}" Minimum="0" Increment="0.05" FormatString="0.###" ShowButtonSpinner="False" />
+      </Grid>
+    </StackPanel>
+    <TextBlock IsVisible="{Binding IsImage}" Text="This World uses an image environment. Its image, intensity and rotation are retained when applying these properties." TextWrapping="Wrap" />
+    <TextBlock Name="ValidationMessage" TextWrapping="Wrap" Foreground="#EF9696" />
+    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+      <Button Content="Cancel" Click="CancelCreation" HorizontalContentAlignment="Center" />
+      <Button Name="ConfirmWorldButton" Content="{Binding ConfirmLabel}" Click="ConfirmCreation" Classes="studioPrimary" HorizontalContentAlignment="Center" />
+    </StackPanel>
+  </StackPanel>
+</Window>

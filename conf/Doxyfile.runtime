@@ -1,0 +1,13 @@
+PROJECT_NAME           = FyuuRuntime
+OUTPUT_DIRECTORY       = build/rhi-api/runtime/$(FYUU_RUNTIME_API_LOCALE)
+OUTPUT_LANGUAGE        = $(FYUU_RUNTIME_API_LANGUAGE)
+
+INPUT                  = runtime/module include runtime/doc/$(FYUU_RUNTIME_API_LOCALE)/mainpage.dox
+RECURSIVE              = NO
+FILE_PATTERNS          = *.cppm *.h *.hpp *.dox
+EXTENSION_MAPPING      = cppm=C++
+FULL_PATH_NAMES        = NO
+WARN_IF_UNDOCUMENTED   = NO
+
+GENERATE_HTML          = YES
+GENERATE_LATEX         = NO

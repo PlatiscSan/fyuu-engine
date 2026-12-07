@@ -3,9 +3,9 @@
 		<FyuuBuildRoot Condition="'$(SolutionDir)' != ''">$(SolutionDir)</FyuuBuildRoot>
 		<FyuuBuildRoot Condition="'$(FyuuBuildRoot)' == ''">$(MSBuildThisFileDirectory)..\cmake-build\dotnet\</FyuuBuildRoot>
 		<BaseOutputPath>$(FyuuBuildRoot)bin\</BaseOutputPath>
-		<OutputPath>$(BaseOutputPath)$(Configuration)\FyuuStudio\</OutputPath>
+		<OutputPath>$(BaseOutputPath)$(Configuration)\$(MSBuildProjectName)\</OutputPath>
 		<AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
-		<BaseIntermediateOutputPath>$(FyuuBuildRoot)obj\FyuuStudio\</BaseIntermediateOutputPath>
+		<BaseIntermediateOutputPath>$(FyuuBuildRoot)obj\$(MSBuildProjectName)\</BaseIntermediateOutputPath>
 		<MSBuildProjectExtensionsPath>$(BaseIntermediateOutputPath)</MSBuildProjectExtensionsPath>
 		<FyuuNativeOutputDir Condition="'$(FyuuNativeOutputDir)' == '' And '$(SolutionDir)' != ''">$(SolutionDir)bin\$(Configuration)</FyuuNativeOutputDir>
 	</PropertyGroup>

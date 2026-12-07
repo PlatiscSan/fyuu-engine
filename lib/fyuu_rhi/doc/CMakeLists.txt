@@ -1,7 +1,7 @@
 find_package(Doxygen REQUIRED)
 
 set(DOXYGEN_PROJECT_NAME "FyuuRHI")
-set(DOXYGEN_PROJECT_BRIEF "FyuuEngine rendering hardware interface")
+set(DOXYGEN_PROJECT_BRIEF "Cross-platform rendering hardware interface")
 set(DOXYGEN_EXTRACT_ALL YES)
 set(DOXYGEN_EXTRACT_PRIVATE NO)
 set(DOXYGEN_EXTRACT_STATIC NO)

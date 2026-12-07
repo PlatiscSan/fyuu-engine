@@ -1,4 +1,4 @@
-<Project Sdk="Microsoft.NET.Sdk">
+﻿<Project Sdk="Microsoft.NET.Sdk">
 	<PropertyGroup>
 		<OutputType>WinExe</OutputType>
 		<TargetFramework>net10.0</TargetFramework>
@@ -7,21 +7,27 @@
 		<ImplicitUsings>enable</ImplicitUsings>
 		<Nullable>enable</Nullable>
 		<AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+		<AvaloniaUseCompiledBindingsByDefault>false</AvaloniaUseCompiledBindingsByDefault>
 		<RootNamespace>FyuuStudio</RootNamespace>
 		<ApplicationManifest>app.manifest</ApplicationManifest>
 		<DefaultItemExcludes>$(DefaultItemExcludes);bin/**;obj/**</DefaultItemExcludes>
+		<!-- CMake's generated Visual Studio solution places native DLLs here. Keep
+		     an explicit property override for non-Visual-Studio generators. -->
+		<FyuuNativeOutputDir Condition="'$(FyuuNativeOutputDir)' == '' And '$(SolutionDir)' != ''">$(SolutionDir)bin\$(Configuration)</FyuuNativeOutputDir>
 	</PropertyGroup>
 
 	<ItemGroup>
-		<PackageReference Include="Avalonia" Version="11.3.1" />
-		<PackageReference Include="Avalonia.Desktop" Version="11.3.1" />
-		<PackageReference Include="Avalonia.Themes.Fluent" Version="11.3.1" />
+		<Compile Remove="test/**/*.cs" />
+        <Content Include="Assets/*.vmd" CopyToOutputDirectory="PreserveNewest" />
+		<PackageReference Include="Avalonia" Version="12.1.4" />
+		<PackageReference Include="Avalonia.Desktop" Version="12.1.4" />
+		<PackageReference Include="Avalonia.Themes.Fluent" Version="12.1.4" />
 	</ItemGroup>
 
-	<Target Name="CopyNativeRuntime" AfterTargets="Build"
-	        Condition="'$(FyuuNativeOutputDir)' != '' And Exists('$(FyuuNativeOutputDir)')">
+	<Target Name="CopyNativeRuntime" AfterTargets="Build" Condition="'$(FyuuNativeOutputDir)' != '' And Exists('$(FyuuNativeOutputDir)')">
 		<ItemGroup>
 			<NativeRuntime Include="$(FyuuNativeOutputDir)/*.dll" />
+			<NativeRuntime Include="$(FyuuNativeOutputDir)/FyuuEngine-THIRD_PARTY_NOTICES.txt" Condition="Exists('$(FyuuNativeOutputDir)/FyuuEngine-THIRD_PARTY_NOTICES.txt')" />
 		</ItemGroup>
 		<Copy SourceFiles="@(NativeRuntime)" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
 	</Target>

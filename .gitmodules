@@ -1,3 +1,11 @@
 [submodule "lib/dependency/metal-cpp"]
 	path = lib/fyuu_rhi/external/metal-cpp
 	url = https://github.com/apple/metal-cpp.git
+[submodule "external/ozz-animation"]
+	path = runtime/external/ozz-animation
+	url = https://github.com/guillaumeblanc/ozz-animation.git
+	branch = master
+[submodule "examples/walking_simulator/external/PerlinNoise"]
+	path = runtime/example/walking_simulator/external/PerlinNoise
+	url = https://github.com/Reputeless/PerlinNoise.git
+	branch = master

@@ -2,7 +2,7 @@ using System.Windows.Input;
 
 namespace FyuuStudio.ViewModels;
 
-internal sealed class AsyncCommand(Func<Task> execute) : ICommand
+internal sealed class AsyncCommand(Func<Task> execute, Action<Exception>? onError = null) : ICommand
 {
 	private bool _isExecuting;
 
@@ -21,6 +21,10 @@ internal sealed class AsyncCommand(Func<Task> execute) : ICommand
 		try
 		{
 			await execute();
+		}
+		catch (Exception error)
+		{
+			onError?.Invoke(error);
 		}
 		finally
 		{
