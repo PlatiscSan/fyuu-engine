@@ -21,7 +21,13 @@ export namespace fyuu_rhi {
 
 	namespace log {
 
-		/// Severity of a log record. Mirrors fyuu_engine::LogLevel.
+		/**
+		 * \~english
+	 * Severity of a log record.
+		 * \~chinese
+	 * 日志记录的严重级别。
+		 * \~
+		 */
 		enum class Level {
 			Debug,
 			Info,
@@ -31,11 +37,15 @@ export namespace fyuu_rhi {
 		};
 	
 		/**
+		 * \~english
 		 * @brief Application-owned synchronous diagnostic destination.
 		 *
 		 * The Sink passed to an Instance constructor must remain alive while that
 		 * instance is in use.
 		 * Write() may be invoked from command recording and completion threads.
+		 * \~chinese
+		 * @brief 应用拥有的同步诊断接收器。传给 Instance 构造函数的 Sink 必须在实例使用期间保持有效。命令录制线程和完成处理线程均可能调用 Write()。
+		 * \~
 		 */
 		class Sink {
 		public:
@@ -49,7 +59,13 @@ export namespace fyuu_rhi {
 
 	}
 
-	/// Rendering API implemented by an Instance.
+	/**
+	 * \~english
+	 * Rendering API implemented by an Instance.
+	 * \~chinese
+	 * Instance 使用的渲染 API。
+	 * \~
+	 */
 	enum class Backend : std::uint8_t {
 		Unknown,
 		Vulkan,
@@ -59,7 +75,13 @@ export namespace fyuu_rhi {
 		WebGPU,
 	};
 
-	/// Four-component application or engine version embedded in backend metadata.
+	/**
+	 * \~english
+	 * Four-component application or engine version embedded in backend metadata.
+	 * \~chinese
+	 * 写入后端元数据的四段式应用或引擎版本号。
+	 * \~
+	 */
 	struct Version {
 		std::uint8_t variant;
 		std::uint8_t major;

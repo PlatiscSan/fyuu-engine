@@ -1,6 +1,6 @@
 # FyuuEngine
 
-[简体中文](README.zh-CN.md)
+[简体中文](README.zh-CN.md) · [API reference](https://platiscsan.github.io/fyuu-engine/)
 
 FyuuEngine is a C++23 engine for graphics and simulation. Applications can create scenes, render camera views, simulate rigid bodies, and play skeletal animations. Scenes made in FyuuStudio can be saved as `.fyworld` files and loaded into an application.
 

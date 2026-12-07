@@ -51,10 +51,15 @@ export namespace fyuu_rhi::pipeline {
 	};
 
 	/**
+	 * \~english
 	 * @brief Source-level Slang program description compiled for the active backend.
 	 *
 	 * All spans are borrowed only for the duration of pipeline creation. Entry-point
 	 * stages, reflected bindings, and pipeline-constant ranges form the pipeline ABI.
+	 * \~chinese
+	 * @brief 为活动后端编译的 Slang 源代码程序描述。
+	 * 所有 span 仅在管线创建时借用。入口着色阶段、反射绑定和管线常量范围构成管线 ABI。
+	 * \~
 	 */
 	struct SlangPipelineProgramDescriptor {
 		struct Module {
@@ -274,9 +279,15 @@ export namespace fyuu_rhi::pipeline {
 		bool alpha_to_coverage_enabled = false;
 	};
 
-	/** @brief Complete graphics pipeline description, including program and fixed-function state.
+	/**
+	 * \~english
+	 * @brief Complete graphics pipeline description, including program and fixed-function state.
 	 * @note A mesh program uses one Mesh stage and may include Task and Fragment stages.
 	 * Leave vertex inputs and strip index format empty, then record DrawMeshTasks in a rendering scope.
+	 * \~chinese
+	 * @brief 完整的图形管线描述，包括程序和固定功能状态。
+	 * @note 网格程序含一个 Mesh 阶段，并可包含 Task 和 Fragment。将顶点输入和条带索引格式留空，在渲染作用域内录制 DrawMeshTasks。
+	 * \~
 	 */
 	struct GraphicsPipelineDescriptor {
 		SlangPipelineProgramDescriptor program{};
@@ -288,25 +299,55 @@ export namespace fyuu_rhi::pipeline {
 		std::span<ColorTargetState const> color_targets{};
 	};
 
-	/// Compute pipeline description containing a program with a compute entry point.
+	/**
+	 * \~english
+	 * Compute pipeline description containing a program with a compute entry point.
+	 * \~chinese
+	 * 包含计算入口点程序的计算管线描述。
+	 * \~
+	 */
 	struct ComputePipelineDescriptor {
 		SlangPipelineProgramDescriptor program{};
 	};
 
-	/** @brief Ray tracing program and shader table order. */
+	/**
+	 * \~english
+	 * @brief Ray tracing program and shader table order.
+	 * \~chinese
+	 * @brief 光线追踪程序及着色器表顺序。
+	 * \~
+	 */
 	struct RayTracingPipelineDescriptor {
 		struct HitGroup {
-			/// Indices into program.entry_points.
+			/**
+			 * \~english
+			 * Indices into program.entry_points.
+			 * \~chinese
+			 * program.entry_points 中的索引。
+			 * \~
+			 */
 			std::optional<std::uint32_t> closest_hit;
 			std::optional<std::uint32_t> any_hit;
 			std::optional<std::uint32_t> intersection;
 		};
 
-		/// Exactly one RayGeneration entry. Miss and Callable entries use declaration order.
+		/**
+		 * \~english
+		 * Exactly one RayGeneration entry. Miss and Callable entries use declaration order.
+		 * \~chinese
+		 * 需要恰好一个 RayGeneration 入口。Miss 和 Callable 入口采用声明顺序。
+		 * \~
+		 */
 		SlangPipelineProgramDescriptor program{};
 		std::span<HitGroup const> hit_groups{};
 		std::uint32_t max_recursion_depth = 1u;
-		/// DXR requires byte limits for shader payloads and hit attributes.
+		/**
+		 * \~english
+		 * DXR requires byte limits for shader payloads and hit attributes.
+		 * \~chinese
+		 * DXR 要求为着色器载荷和命中属性指定字节上限。
+		 * \~
+		 */
 		std::uint32_t max_payload_size = 0u;
 		std::uint32_t max_attribute_size = 8u;
 	};
@@ -314,11 +355,16 @@ export namespace fyuu_rhi::pipeline {
 	inline constexpr std::size_t PipelineWholeBuffer = std::numeric_limits<std::size_t>::max();
 
 	/**
+	 * \~english
 	 * @brief One value supplied while materializing an immutable resource group.
 	 *
 	 * The factories borrow their arguments only during resource-group creation.
 	 * FromBuffer records a base byte offset and range; BindResourceGroup may add a
 	 * per-submission offset without rebuilding the public resource group.
+	 * \~chinese
+	 * @brief 生成不可变资源组时提供的一项绑定值。
+	 * 工厂仅在资源组创建时借用参数。FromBuffer 记录基础字节偏移和范围，BindResourceGroup 可添加逐次提交的偏移，无需重建公开资源组。
+	 * \~
 	 */
 	class BindingValue {
 	private:
@@ -363,7 +409,13 @@ export namespace fyuu_rhi::pipeline {
 			return BindingValue(ViewBinding{ &view });
 		}
 
-		/// Binds a top-level acceleration structure for shader traversal.
+		/**
+		 * \~english
+		 * Binds a top-level acceleration structure for shader traversal.
+		 * \~chinese
+		 * 绑定供着色器遍历的顶层加速结构。
+		 * \~
+		 */
 		static BindingValue FromAccelerationStructure(Resource const& structure) noexcept {
 			return BindingValue(AccelerationStructureBinding{&structure});
 		}
@@ -373,13 +425,25 @@ export namespace fyuu_rhi::pipeline {
 			return binding ? binding->structure : nullptr;
 		}
 
-		/// Binds a sampler declared independently from its sampled texture.
+		/**
+		 * \~english
+		 * Binds a sampler declared independently from its sampled texture.
+		 * \~chinese
+		 * 绑定与采样纹理分别声明的采样器。
+		 * \~
+		 */
 		static BindingValue FromSampler(Sampler const& sampler) noexcept {
 			return BindingValue(SamplerBinding{ &sampler });
 		}
 
-		/// Binds one logical combined texture/sampler declaration. Backends whose
-		/// native ABI separates them materialize two adjacent native bindings.
+		/**
+		 * \~english
+		 * Binds one logical combined texture/sampler declaration. Backends whose
+		 * native ABI separates them materialize two adjacent native bindings.
+		 * \~chinese
+		 * 绑定一个逻辑组合纹理采样器。原生 ABI 将其分开的后端会创建两个相邻的原生绑定。
+		 * \~
+		 */
 		static BindingValue FromCombined(
 			View const& view,
 			Sampler const& sampler
@@ -425,7 +489,13 @@ export namespace fyuu_rhi::pipeline {
 		}
 	};
 
-	/// Supplies one array element of one reflected slot in a pipeline space.
+	/**
+	 * \~english
+	 * Supplies one array element of one reflected slot in a pipeline space.
+	 * \~chinese
+	 * 提供管线空间中某个反射槽位的一个数组元素。
+	 * \~
+	 */
 	struct ResourceBinding {
 		std::uint32_t slot = 0;
 		std::uint32_t array_element = 0;
@@ -437,10 +507,16 @@ export namespace fyuu_rhi::pipeline {
 		std::uint32_t slot = 0;
 		std::uint32_t space = 0;
 		std::uint32_t count = 1;
-		/// Native binding index of the sampler half of a combined texture/sampler
-		/// binding, as the target's own layout reports it. It equals @c slot when
-		/// that layout does not distinguish the two halves, which is the case for
-		/// every target whose native ABI has no combined sampler.
+		/**
+		 * \~english
+		 * Native binding index of the sampler half of a combined texture/sampler
+		 * binding, as the target's own layout reports it. It equals @c slot when
+		 * that layout does not distinguish the two halves, which is the case for
+		 * every target whose native ABI has no combined sampler.
+		 * \~chinese
+		 * 目标布局报告的组合纹理采样器中采样器部分的原生绑定索引。如果布局不区分两部分，该值等于 @c slot。原生 ABI 不提供组合采样器的目标均采用此规则。
+		 * \~
+		 */
 		std::uint32_t sampler_slot = 0;
 	};
 
@@ -452,10 +528,15 @@ export namespace fyuu_rhi {
 	// group is being created. Each backend implementation must retain whatever
 	// native ownership its materialized descriptors require.
 	/**
+	 * \~english
 	 * @brief Move-only immutable materialization of one reflected pipeline space.
 	 *
 	 * Create it from the Pipeline that defines the ABI. At recording time bind it
 	 * to the same space and optionally provide additional buffer offsets.
+	 * \~chinese
+	 * @brief 一个反射管线空间的不可变原生资源组，仅可移动。
+	 * 使用定义 ABI 的 Pipeline 创建该资源组。录制命令时绑定到同一个空间，并可提供额外的缓冲区偏移。
+	 * \~
 	 */
 	class PipelineResourceGroup {
 	public:
@@ -464,10 +545,15 @@ export namespace fyuu_rhi {
 	private:
 #if defined(_WIN32) && !defined(__EMSCRIPTEN__)
 		/**
+		 * \~english
 		 * @brief Authorizes only this backend's complete graph execution operation.
 		 * @note This function resolves backend handles, validates the bound graph and retains
 		 * required GPU lifetimes. Public object operations cannot encode native commands;
 		 * authorizing the executor type or an extraction helper would widen this boundary.
+		 * \~chinese
+		 * @brief 仅授权此后端执行完整命令图。
+		 * @note 此函数解析后端句柄、校验已绑定的命令图并保持 GPU 资源存活。原生命令编码权限限制在此函数范围内。
+		 * \~
 		 */
 		friend execution::CompletionToken execution::ExecuteCommands(
 		    d3d12::CommandSchedulerContext*, execution::CommandExecutionBindings const&
@@ -475,10 +561,15 @@ export namespace fyuu_rhi {
 #endif // defined(_WIN32) && !defined(__EMSCRIPTEN__)
 #if defined(__APPLE__) && !defined(__EMSCRIPTEN__)
 		/**
+		 * \~english
 		 * @brief Authorizes only this backend's complete graph execution operation.
 		 * @note This function resolves backend handles, validates the bound graph and retains
 		 * required GPU lifetimes. Public object operations cannot encode native commands;
 		 * authorizing the executor type or an extraction helper would widen this boundary.
+		 * \~chinese
+		 * @brief 仅授权此后端执行完整命令图。
+		 * @note 此函数解析后端句柄、校验已绑定的命令图并保持 GPU 资源存活。原生命令编码权限限制在此函数范围内。
+		 * \~
 		 */
 		friend execution::CompletionToken execution::ExecuteCommands(
 		    metal::CommandSchedulerContext*, execution::CommandExecutionBindings const&
@@ -486,10 +577,15 @@ export namespace fyuu_rhi {
 #endif // defined(__APPLE__) && !defined(__EMSCRIPTEN__)
 #if !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
 		/**
+		 * \~english
 		 * @brief Authorizes only this backend's complete graph execution operation.
 		 * @note This function resolves backend handles, validates the bound graph and retains
 		 * required GPU lifetimes. Public object operations cannot encode native commands;
 		 * authorizing the executor type or an extraction helper would widen this boundary.
+		 * \~chinese
+		 * @brief 仅授权此后端执行完整命令图。
+		 * @note 此函数解析后端句柄、校验已绑定的命令图并保持 GPU 资源存活。原生命令编码权限限制在此函数范围内。
+		 * \~
 		 */
 		friend execution::CompletionToken execution::ExecuteCommands(
 		    vulkan::CommandSchedulerContext*, execution::CommandExecutionBindings const&
@@ -497,20 +593,30 @@ export namespace fyuu_rhi {
 #endif // !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
 #if !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
 		/**
+		 * \~english
 		 * @brief Authorizes only this backend's complete graph execution operation.
 		 * @note This function resolves backend handles, validates the bound graph and retains
 		 * required GPU lifetimes. Public object operations cannot encode native commands;
 		 * authorizing the executor type or an extraction helper would widen this boundary.
+		 * \~chinese
+		 * @brief 仅授权此后端执行完整命令图。
+		 * @note 此函数解析后端句柄、校验已绑定的命令图并保持 GPU 资源存活。原生命令编码权限限制在此函数范围内。
+		 * \~
 		 */
 		friend execution::CompletionToken execution::ExecuteCommands(
 		    opengl::CommandSchedulerContext*, execution::CommandExecutionBindings const&
 		);
 #endif // !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
 		/**
+		 * \~english
 		 * @brief Authorizes only this backend's complete graph execution operation.
 		 * @note This function resolves backend handles, validates the bound graph and retains
 		 * required GPU lifetimes. Public object operations cannot encode native commands;
 		 * authorizing the executor type or an extraction helper would widen this boundary.
+		 * \~chinese
+		 * @brief 仅授权此后端执行完整命令图。
+		 * @note 此函数解析后端句柄、校验已绑定的命令图并保持 GPU 资源存活。原生命令编码权限限制在此函数范围内。
+		 * \~
 		 */
 		friend execution::CompletionToken execution::ExecuteCommands(
 		    webgpu::CommandSchedulerContext*, execution::CommandExecutionBindings const&
@@ -532,13 +638,23 @@ export namespace fyuu_rhi {
 			return static_cast<bool>(m_impl);
 		}
 
-		/// Returns the logical shader space/set supplied at creation.
+		/**
+		 * \~english
+		 * Returns the logical shader space/set supplied at creation.
+		 * \~chinese
+		 * 返回创建时提供的逻辑着色器空间或描述符集。
+		 * \~
+		 */
 		std::uint32_t Space() const noexcept;
 
 	};
 
 	/**
+	 * \~english
 	 * @brief Move-only graphics or compute pipeline and its reflected binding ABI.
+	 * \~chinese
+	 * @brief 图形或计算管线及其反射绑定 ABI，仅可移动。
+	 * \~
 	 */
 	class Pipeline {
 	public:
@@ -547,10 +663,15 @@ export namespace fyuu_rhi {
 	private:
 #if defined(_WIN32) && !defined(__EMSCRIPTEN__)
 		/**
+		 * \~english
 		 * @brief Authorizes only this backend's complete graph execution operation.
 		 * @note This function resolves backend handles, validates the bound graph and retains
 		 * required GPU lifetimes. Public object operations cannot encode native commands;
 		 * authorizing the executor type or an extraction helper would widen this boundary.
+		 * \~chinese
+		 * @brief 仅授权此后端执行完整命令图。
+		 * @note 此函数解析后端句柄、校验已绑定的命令图并保持 GPU 资源存活。原生命令编码权限限制在此函数范围内。
+		 * \~
 		 */
 		friend execution::CompletionToken execution::ExecuteCommands(
 		    d3d12::CommandSchedulerContext*, execution::CommandExecutionBindings const&
@@ -558,10 +679,15 @@ export namespace fyuu_rhi {
 #endif // defined(_WIN32) && !defined(__EMSCRIPTEN__)
 #if defined(__APPLE__) && !defined(__EMSCRIPTEN__)
 		/**
+		 * \~english
 		 * @brief Authorizes only this backend's complete graph execution operation.
 		 * @note This function resolves backend handles, validates the bound graph and retains
 		 * required GPU lifetimes. Public object operations cannot encode native commands;
 		 * authorizing the executor type or an extraction helper would widen this boundary.
+		 * \~chinese
+		 * @brief 仅授权此后端执行完整命令图。
+		 * @note 此函数解析后端句柄、校验已绑定的命令图并保持 GPU 资源存活。原生命令编码权限限制在此函数范围内。
+		 * \~
 		 */
 		friend execution::CompletionToken execution::ExecuteCommands(
 		    metal::CommandSchedulerContext*, execution::CommandExecutionBindings const&
@@ -569,10 +695,15 @@ export namespace fyuu_rhi {
 #endif // defined(__APPLE__) && !defined(__EMSCRIPTEN__)
 #if !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
 		/**
+		 * \~english
 		 * @brief Authorizes only this backend's complete graph execution operation.
 		 * @note This function resolves backend handles, validates the bound graph and retains
 		 * required GPU lifetimes. Public object operations cannot encode native commands;
 		 * authorizing the executor type or an extraction helper would widen this boundary.
+		 * \~chinese
+		 * @brief 仅授权此后端执行完整命令图。
+		 * @note 此函数解析后端句柄、校验已绑定的命令图并保持 GPU 资源存活。原生命令编码权限限制在此函数范围内。
+		 * \~
 		 */
 		friend execution::CompletionToken execution::ExecuteCommands(
 		    vulkan::CommandSchedulerContext*, execution::CommandExecutionBindings const&
@@ -580,20 +711,30 @@ export namespace fyuu_rhi {
 #endif // !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
 #if !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
 		/**
+		 * \~english
 		 * @brief Authorizes only this backend's complete graph execution operation.
 		 * @note This function resolves backend handles, validates the bound graph and retains
 		 * required GPU lifetimes. Public object operations cannot encode native commands;
 		 * authorizing the executor type or an extraction helper would widen this boundary.
+		 * \~chinese
+		 * @brief 仅授权此后端执行完整命令图。
+		 * @note 此函数解析后端句柄、校验已绑定的命令图并保持 GPU 资源存活。原生命令编码权限限制在此函数范围内。
+		 * \~
 		 */
 		friend execution::CompletionToken execution::ExecuteCommands(
 		    opengl::CommandSchedulerContext*, execution::CommandExecutionBindings const&
 		);
 #endif // !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
 		/**
+		 * \~english
 		 * @brief Authorizes only this backend's complete graph execution operation.
 		 * @note This function resolves backend handles, validates the bound graph and retains
 		 * required GPU lifetimes. Public object operations cannot encode native commands;
 		 * authorizing the executor type or an extraction helper would widen this boundary.
+		 * \~chinese
+		 * @brief 仅授权此后端执行完整命令图。
+		 * @note 此函数解析后端句柄、校验已绑定的命令图并保持 GPU 资源存活。原生命令编码权限限制在此函数范围内。
+		 * \~
 		 */
 		friend execution::CompletionToken execution::ExecuteCommands(
 		    webgpu::CommandSchedulerContext*, execution::CommandExecutionBindings const&
@@ -616,6 +757,7 @@ export namespace fyuu_rhi {
 		}
 
 		/**
+		 * \~english
 		 * @brief Snapshot of the reflected binding layout, one entry per logical slot.
 		 *
 		 * A caller that pins its bindings already knows the slots. A caller that lets the shader
@@ -623,13 +765,23 @@ export namespace fyuu_rhi {
 		 * from here instead of assuming them: the entries are the ones a resource group is
 		 * validated against, so a slot taken from this list always binds, and the number is the
 		 * dense per-space sequence the shader's own target assigns in declaration order.
+		 * \~chinese
+		 * @brief 反射绑定布局的快照，每个逻辑槽位对应一项。
+		 * 显式指定绑定的调用方已知槽位。声明既未指定 Vulkan 绑定也未指定 D3D 寄存器时，从此处读取编译后的槽位。资源组按这些项校验，槽位号是着色器编译目标按声明顺序在各空间内分配的连续编号。
+		 * \~
 		 */
 		std::vector<pipeline::BindingMetadata> Bindings() const;
 
 		/**
+		 * \~english
 		 * @brief Materializes every declared binding in one shader space.
 		 * @param space Logical register space / descriptor set.
 		 * @param bindings Values for every required slot and array element in space.
+		 * \~chinese
+		 * @brief 为一个着色器空间生成全部已声明的绑定。
+		 * @param space 逻辑寄存器空间或描述符集。
+		 * @param bindings space 中每个必需槽位和数组元素的值。
+		 * \~
 		 */
 		PipelineResourceGroup CreatePipelineResourceGroup(
 			std::uint32_t space,

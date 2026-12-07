@@ -41,6 +41,7 @@ doxygen_add_docs(
 
 set(DOXYGEN_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/zh-CN")
 set(DOXYGEN_OUTPUT_LANGUAGE Chinese)
+set(DOXYGEN_PROJECT_BRIEF "跨平台渲染硬件接口")
 doxygen_add_docs(
 	FyuuRHIDocumentationZhCN
 	${CMAKE_CURRENT_SOURCE_DIR}/mainpage.zh-CN.dox

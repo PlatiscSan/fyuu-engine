@@ -1,6 +1,6 @@
 # FyuuEngine
 
-[English](README.md)
+[English](README.md) · [API 参考](https://platiscsan.github.io/fyuu-engine/)
 
 FyuuEngine 是 C++23 图形与仿真引擎。应用可以创建场景、渲染相机视图，并运行刚体仿真和骨骼动画。用 FyuuStudio 制作的场景可以保存为 `.fyworld`，再载入应用。
 

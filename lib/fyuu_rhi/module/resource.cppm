@@ -26,11 +26,16 @@ import :view;
 
 export namespace fyuu_rhi {
 	/**
+	 * \~english
 	 * @brief Orthogonal creation capabilities for buffers, textures, and views.
 	 *
 	 * A resource must declare every operation it will participate in. Select one
 	 * memory policy, one texture dimension for textures, one sample count, and one
 	 * format where required. View flags describe which views may be created later.
+	 * \~chinese
+	 * @brief 用于缓冲区、纹理和视图的独立创建能力标志。
+	 * 资源须声明它会参与的所有操作。内存策略、纹理维度、采样数和所需格式各选择一项。视图标志指定以后可创建的视图。
+	 * \~
 	 */
 	enum class ResourceFlagBits : std::uint32_t {
 		CopySRC,
@@ -177,8 +182,14 @@ export namespace fyuu_rhi {
 		Bc7Unorm,
 		Bc7UnormSrgb,
 
-		/** @brief Three 32-bit floating-point vertex components (12 bytes).
+		/**
+		 * \~english
+		 * @brief Three 32-bit floating-point vertex components (12 bytes).
 		 * @note Vertex-input format only; texture and typed-view support is not implied.
+		 * \~chinese
+		 * @brief 三个 32 位浮点顶点分量，共 12 字节。
+		 * @note 仅定义顶点输入格式，无需支持相同格式的纹理或类型化视图。
+		 * \~
 		 */
 		R32G32B32Float,
 		AccelerationStructureInput,
@@ -188,7 +199,13 @@ export namespace fyuu_rhi {
 		Count
 	};
 
-	/** @brief Value-type resource creation flags. Concurrent mutation requires external synchronization. */
+	/**
+	 * \~english
+	 * @brief Value-type resource creation flags. Concurrent mutation requires external synchronization.
+	 * \~chinese
+	 * @brief 值类型的资源创建标志。并发修改需要外部同步。
+	 * \~
+	 */
 	class ResourceFlags {
 		static constexpr std::size_t kBitsPerWord = sizeof(std::size_t) * 8u;
 		static constexpr std::size_t kFlagCount = static_cast<std::size_t>(ResourceFlagBits::Count);
@@ -214,27 +231,51 @@ export namespace fyuu_rhi {
 			}
 		}
 
-		/// Adds one creation flag.
+		/**
+		 * \~english
+		 * Adds one creation flag.
+		 * \~chinese
+		 * 添加一项创建标志。
+		 * \~
+		 */
 		constexpr void Add(ResourceFlagBits flag) {
 			auto const index = Index(flag);
 			auto const mask = std::size_t{1} << (index % kBitsPerWord);
 			m_bits[index / kBitsPerWord] |= mask;
 		}
 
-		/// Removes one creation flag.
+		/**
+		 * \~english
+		 * Removes one creation flag.
+		 * \~chinese
+		 * 移除一项创建标志。
+		 * \~
+		 */
 		constexpr void Remove(ResourceFlagBits flag) {
 			auto const index = Index(flag);
 			m_bits[index / kBitsPerWord] &= ~(std::size_t{1} << (index % kBitsPerWord));
 		}
 
-		/// Tests one creation flag.
+		/**
+		 * \~english
+		 * Tests one creation flag.
+		 * \~chinese
+		 * 测试一项创建标志是否已设置。
+		 * \~
+		 */
 		constexpr bool Contains(ResourceFlagBits flag) const {
 			auto const index = Index(flag);
 			return (m_bits[index / kBitsPerWord] & (std::size_t{1} << (index % kBitsPerWord))) !=
 			    0u;
 		}
 
-		/// Counts the set flags.
+		/**
+		 * \~english
+		 * Counts the set flags.
+		 * \~chinese
+		 * 统计已设置的标志数。
+		 * \~
+		 */
 		constexpr std::size_t Count() const noexcept {
 			std::size_t count = 0u;
 			for (auto word : m_bits) {
@@ -243,7 +284,13 @@ export namespace fyuu_rhi {
 			return count;
 		}
 
-		/// Tests whether no creation flags are set.
+		/**
+		 * \~english
+		 * Tests whether no creation flags are set.
+		 * \~chinese
+		 * 检查是否未设置任何创建标志。
+		 * \~
+		 */
 		constexpr bool Empty() const noexcept {
 			for (auto word : m_bits) {
 				if (word != 0u) {
@@ -253,7 +300,13 @@ export namespace fyuu_rhi {
 			return true;
 		}
 
-		/// Tests whether an inclusive flag range contains more than one set flag.
+		/**
+		 * \~english
+		 * Tests whether an inclusive flag range contains more than one set flag.
+		 * \~chinese
+		 * 检查包含两端的标志区间内是否有多个标志已设置。
+		 * \~
+		 */
 		constexpr bool HasMultipleInRange(ResourceFlagBits from, ResourceFlagBits to) const {
 			auto const first = Index(from);
 			auto const last = Index(to);
@@ -269,12 +322,24 @@ export namespace fyuu_rhi {
 			return false;
 		}
 
-		/// Returns the packed words used by shader interface serialization and hashing.
+		/**
+		 * \~english
+		 * Returns the packed words used by shader interface serialization and hashing.
+		 * \~chinese
+		 * 返回用于着色器接口序列化和哈希的打包字。
+		 * \~
+		 */
 		constexpr auto const& Words() const noexcept {
 			return m_bits;
 		}
 
-		/// Constructs flags from packed words, rejecting unknown bits.
+		/**
+		 * \~english
+		 * Constructs flags from packed words, rejecting unknown bits.
+		 * \~chinese
+		 * 从打包字构造标志，拒绝未知位。
+		 * \~
+		 */
 		explicit constexpr ResourceFlags(std::array<std::size_t, kWordCount> const& words) :
 		    m_bits([&] {
 			    constexpr auto trailing_bits = kFlagCount % kBitsPerWord;
@@ -290,7 +355,13 @@ export namespace fyuu_rhi {
 		}
 	};
 
-	/** @brief Linear color used for attachment clearing, not creation-time initialization. */
+	/**
+	 * \~english
+	 * @brief Linear color used for attachment clearing, not creation-time initialization.
+	 * \~chinese
+	 * @brief 用于附件清除的线性颜色。创建时不据此初始化。
+	 * \~
+	 */
 	struct ColorClearValue {
 		float red = 0.0f;
 		float green = 0.0f;
@@ -298,28 +369,51 @@ export namespace fyuu_rhi {
 		float alpha = 0.0f;
 	};
 
-	/** @brief Default depth and stencil values; depth lies in [0, 1], stencil in [0, 255]. */
+	/**
+	 * \~english
+	 * @brief Default depth and stencil values; depth lies in [0, 1], stencil in [0, 255].
+	 * \~chinese
+	 * @brief 默认深度和模板值。深度范围为 [0, 1]，模板范围为 [0, 255]。
+	 * \~
+	 */
 	struct DepthStencilClearValue {
 		float depth = 1.0f;
 		std::uint32_t stencil = 0u;
 	};
 
 	/**
+	 * \~english
 	 * @brief Attachment default clear value shared by every backend.
 	 * @note Monostate selects transparent black for color attachments or depth 1,
 	 * stencil 0 for depth attachments. Non-attachments must use monostate.
 	 * Creation does not initialize contents. Actual clearing occurs only when
 	 * a rendering command requests it; native fast-clear hints are optional.
+	 * \~chinese
+	 * @brief 各后端共用的附件默认清除值。
+	 * @note monostate 为颜色附件选择透明黑色，为深度附件选择深度 1、模板 0。非附件须使用 monostate。创建时不初始化内容，渲染命令请求清除时才执行清除。后端可使用原生快速清除提示。
+	 * \~
 	 */
 	using TextureClearValue = std::variant<std::monostate, ColorClearValue, DepthStencilClearValue>;
 
-	/// Byte interval within a buffer.
+	/**
+	 * \~english
+	 * Byte interval within a buffer.
+	 * \~chinese
+	 * 缓冲区中的字节区间。
+	 * \~
+	 */
 	struct ResourceDataRange {
 		std::size_t offset = 0u;
 		std::size_t size = 0u;
 	};
 
-	/// Immutable dimensions recorded for a texture resource.
+	/**
+	 * \~english
+	 * Immutable dimensions recorded for a texture resource.
+	 * \~chinese
+	 * 纹理资源记录的不可变尺寸。
+	 * \~
+	 */
 	struct ResourceTextureExtent {
 		std::uint32_t width = 0u;
 		std::uint32_t height = 0u;
@@ -329,14 +423,32 @@ export namespace fyuu_rhi {
 
 	class ResourceMapScope;
 
-	/** @brief Buffer layout used by buffer-to-texture and texture-to-buffer copies.
+	/**
+	 * \~english
+	 * @brief Buffer layout used by buffer-to-texture and texture-to-buffer copies.
 	 * @note offset must be a multiple of OffsetAlignment; non-zero bytes_per_row must
 	 * be a multiple of RowPitchAlignment. Format block size and copy bounds still apply.
+	 * \~chinese
+	 * @brief 缓冲区与纹理之间复制时采用的缓冲区布局。
+	 * @note offset 须为 OffsetAlignment 的倍数，非零 bytes_per_row 须为 RowPitchAlignment 的倍数。仍须满足格式块大小和复制边界要求。
+	 * \~
 	 */
 	struct TextureDataLayout {
-		/// @brief Portable byte alignment required for each buffer-to-texture or texture-to-buffer row pitch.
+		/**
+		 * \~english
+		 * @brief Portable byte alignment required for each buffer-to-texture or texture-to-buffer row pitch.
+		 * \~chinese
+		 * @brief 缓冲区与纹理之间复制时，每行步长所需的跨后端字节对齐。
+		 * \~
+		 */
 		static constexpr std::uint32_t RowPitchAlignment = 256u;
-		/// @brief Portable byte alignment required for the start of a texture copy footprint in a buffer.
+		/**
+		 * \~english
+		 * @brief Portable byte alignment required for the start of a texture copy footprint in a buffer.
+		 * \~chinese
+		 * @brief 缓冲区中的纹理复制布局起始位置所需的跨后端字节对齐。
+		 * \~
+		 */
 		static constexpr std::size_t OffsetAlignment = 512u;
 
 		std::size_t offset = 0u;
@@ -344,7 +456,13 @@ export namespace fyuu_rhi {
 		std::uint32_t rows_per_image = 0u;
 	};
 
-	/// Texture subresource and texel box used by copy commands.
+	/**
+	 * \~english
+	 * Texture subresource and texel box used by copy commands.
+	 * \~chinese
+	 * 复制命令使用的纹理子资源和纹素区域。
+	 * \~
+	 */
 	struct TextureRegion {
 		std::uint32_t mip_level = 0u;
 		std::uint32_t base_array_layer = 0u;
@@ -358,27 +476,49 @@ export namespace fyuu_rhi {
 	};
 
 	/**
+	 * \~english
 	 * @brief Move-only owner of either a buffer or texture.
 	 *
 	 * Resources create their own views so backend and logical-device identity can
 	 * be validated without exposing native handles. During command execution a
 	 * Resource is moved into CommandGraphBindings and returned at completion.
+	 * \~chinese
+	 * @brief 持有缓冲区或纹理，仅可移动。
+	 * 资源创建自己的视图，以便校验后端和逻辑设备身份，无需公开原生句柄。执行命令时，Resource 移入 CommandGraphBindings，完成时归还。
+	 * \~
 	 */
 	class Resource {
 	public:
 		using ImplementationStorage = plastic::FastPimpl<struct ResourceImplementation, 256u>;
-		/// @brief Portable byte alignment required for Map offsets on every backend.
+		/**
+		 * \~english
+		 * @brief Portable byte alignment required for Map offsets on every backend.
+		 * \~chinese
+		 * @brief 各后端通用的 Map 偏移字节对齐要求。
+		 * \~
+		 */
 		static constexpr std::size_t MapOffsetAlignment = 8u;
-		/// @brief Portable byte alignment required for resolved non-empty Map lengths on every backend.
+		/**
+		 * \~english
+		 * @brief Portable byte alignment required for resolved non-empty Map lengths on every backend.
+		 * \~chinese
+		 * @brief 各后端通用的 Map 实际非空长度的字节对齐要求。
+		 * \~
+		 */
 		static constexpr std::size_t MapSizeAlignment = 4u;
 
 	private:
 #if defined(_WIN32) && !defined(__EMSCRIPTEN__)
 		/**
+		 * \~english
 		 * @brief Authorizes only descriptor materialization for this backend.
 		 * @note Native handle conversion stays inside descriptor validation and native ownership
 		 * acquisition. Public object operations cannot perform this backend ABI conversion;
 		 * neither storage nor native extraction helpers are made accessible.
+		 * \~chinese
+		 * @brief 仅授权此后端生成原生描述符。
+		 * @note 原生句柄转换在描述符校验和获取原生资源所有权时完成。公开操作无法执行此后端的 ABI 转换，也无法访问存储或原生句柄提取函数。
+		 * \~
 		 */
 		friend PipelineResourceGroup CreatePipelineResourceGroup(
 		    d3d12::Pipeline*, std::uint32_t, std::span<pipeline::ResourceBinding const>
@@ -386,10 +526,15 @@ export namespace fyuu_rhi {
 #endif // defined(_WIN32) && !defined(__EMSCRIPTEN__)
 #if defined(__APPLE__) && !defined(__EMSCRIPTEN__)
 		/**
+		 * \~english
 		 * @brief Authorizes only descriptor materialization for this backend.
 		 * @note Native handle conversion stays inside descriptor validation and native ownership
 		 * acquisition. Public object operations cannot perform this backend ABI conversion;
 		 * neither storage nor native extraction helpers are made accessible.
+		 * \~chinese
+		 * @brief 仅授权此后端生成原生描述符。
+		 * @note 原生句柄转换在描述符校验和获取原生资源所有权时完成。公开操作无法执行此后端的 ABI 转换，也无法访问存储或原生句柄提取函数。
+		 * \~
 		 */
 		friend PipelineResourceGroup CreatePipelineResourceGroup(
 		    metal::Pipeline*, std::uint32_t, std::span<pipeline::ResourceBinding const>
@@ -397,10 +542,15 @@ export namespace fyuu_rhi {
 #endif // defined(__APPLE__) && !defined(__EMSCRIPTEN__)
 #if !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
 		/**
+		 * \~english
 		 * @brief Authorizes only descriptor materialization for this backend.
 		 * @note Native handle conversion stays inside descriptor validation and native ownership
 		 * acquisition. Public object operations cannot perform this backend ABI conversion;
 		 * neither storage nor native extraction helpers are made accessible.
+		 * \~chinese
+		 * @brief 仅授权此后端生成原生描述符。
+		 * @note 原生句柄转换在描述符校验和获取原生资源所有权时完成。公开操作无法执行此后端的 ABI 转换，也无法访问存储或原生句柄提取函数。
+		 * \~
 		 */
 		friend PipelineResourceGroup CreatePipelineResourceGroup(
 		    vulkan::Pipeline*, std::uint32_t, std::span<pipeline::ResourceBinding const>
@@ -408,30 +558,45 @@ export namespace fyuu_rhi {
 #endif // !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
 #if !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
 		/**
+		 * \~english
 		 * @brief Authorizes only descriptor materialization for this backend.
 		 * @note Native handle conversion stays inside descriptor validation and native ownership
 		 * acquisition. Public object operations cannot perform this backend ABI conversion;
 		 * neither storage nor native extraction helpers are made accessible.
+		 * \~chinese
+		 * @brief 仅授权此后端生成原生描述符。
+		 * @note 原生句柄转换在描述符校验和获取原生资源所有权时完成。公开操作无法执行此后端的 ABI 转换，也无法访问存储或原生句柄提取函数。
+		 * \~
 		 */
 		friend PipelineResourceGroup CreatePipelineResourceGroup(
 		    opengl::Pipeline*, std::uint32_t, std::span<pipeline::ResourceBinding const>
 		);
 #endif // !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
 		/**
+		 * \~english
 		 * @brief Authorizes only descriptor materialization for this backend.
 		 * @note Native handle conversion stays inside descriptor validation and native ownership
 		 * acquisition. Public object operations cannot perform this backend ABI conversion;
 		 * neither storage nor native extraction helpers are made accessible.
+		 * \~chinese
+		 * @brief 仅授权此后端生成原生描述符。
+		 * @note 原生句柄转换在描述符校验和获取原生资源所有权时完成。公开操作无法执行此后端的 ABI 转换，也无法访问存储或原生句柄提取函数。
+		 * \~
 		 */
 		friend PipelineResourceGroup CreatePipelineResourceGroup(
 		    webgpu::Pipeline*, std::uint32_t, std::span<pipeline::ResourceBinding const>
 		);
 #if defined(_WIN32) && !defined(__EMSCRIPTEN__)
 		/**
+		 * \~english
 		 * @brief Authorizes only this backend's complete graph execution operation.
 		 * @note This function resolves backend handles, validates the bound graph and retains
 		 * required GPU lifetimes. Public object operations cannot encode native commands;
 		 * authorizing the executor type or an extraction helper would widen this boundary.
+		 * \~chinese
+		 * @brief 仅授权此后端执行完整命令图。
+		 * @note 此函数解析后端句柄、校验已绑定的命令图并保持 GPU 资源存活。原生命令编码权限限制在此函数范围内。
+		 * \~
 		 */
 		friend execution::CompletionToken execution::ExecuteCommands(
 		    d3d12::CommandSchedulerContext*, execution::CommandExecutionBindings const&
@@ -439,10 +604,15 @@ export namespace fyuu_rhi {
 #endif // defined(_WIN32) && !defined(__EMSCRIPTEN__)
 #if defined(__APPLE__) && !defined(__EMSCRIPTEN__)
 		/**
+		 * \~english
 		 * @brief Authorizes only this backend's complete graph execution operation.
 		 * @note This function resolves backend handles, validates the bound graph and retains
 		 * required GPU lifetimes. Public object operations cannot encode native commands;
 		 * authorizing the executor type or an extraction helper would widen this boundary.
+		 * \~chinese
+		 * @brief 仅授权此后端执行完整命令图。
+		 * @note 此函数解析后端句柄、校验已绑定的命令图并保持 GPU 资源存活。原生命令编码权限限制在此函数范围内。
+		 * \~
 		 */
 		friend execution::CompletionToken execution::ExecuteCommands(
 		    metal::CommandSchedulerContext*, execution::CommandExecutionBindings const&
@@ -450,10 +620,15 @@ export namespace fyuu_rhi {
 #endif // defined(__APPLE__) && !defined(__EMSCRIPTEN__)
 #if !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
 		/**
+		 * \~english
 		 * @brief Authorizes only this backend's complete graph execution operation.
 		 * @note This function resolves backend handles, validates the bound graph and retains
 		 * required GPU lifetimes. Public object operations cannot encode native commands;
 		 * authorizing the executor type or an extraction helper would widen this boundary.
+		 * \~chinese
+		 * @brief 仅授权此后端执行完整命令图。
+		 * @note 此函数解析后端句柄、校验已绑定的命令图并保持 GPU 资源存活。原生命令编码权限限制在此函数范围内。
+		 * \~
 		 */
 		friend execution::CompletionToken execution::ExecuteCommands(
 		    vulkan::CommandSchedulerContext*, execution::CommandExecutionBindings const&
@@ -461,29 +636,44 @@ export namespace fyuu_rhi {
 #endif // !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
 #if !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
 		/**
+		 * \~english
 		 * @brief Authorizes only this backend's complete graph execution operation.
 		 * @note This function resolves backend handles, validates the bound graph and retains
 		 * required GPU lifetimes. Public object operations cannot encode native commands;
 		 * authorizing the executor type or an extraction helper would widen this boundary.
+		 * \~chinese
+		 * @brief 仅授权此后端执行完整命令图。
+		 * @note 此函数解析后端句柄、校验已绑定的命令图并保持 GPU 资源存活。原生命令编码权限限制在此函数范围内。
+		 * \~
 		 */
 		friend execution::CompletionToken execution::ExecuteCommands(
 		    opengl::CommandSchedulerContext*, execution::CommandExecutionBindings const&
 		);
 #endif // !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
 		/**
+		 * \~english
 		 * @brief Authorizes only this backend's complete graph execution operation.
 		 * @note This function resolves backend handles, validates the bound graph and retains
 		 * required GPU lifetimes. Public object operations cannot encode native commands;
 		 * authorizing the executor type or an extraction helper would widen this boundary.
+		 * \~chinese
+		 * @brief 仅授权此后端执行完整命令图。
+		 * @note 此函数解析后端句柄、校验已绑定的命令图并保持 GPU 资源存活。原生命令编码权限限制在此函数范围内。
+		 * \~
 		 */
 		friend execution::CompletionToken execution::ExecuteCommands(
 		    webgpu::CommandSchedulerContext*, execution::CommandExecutionBindings const&
 		);
 #if defined(_WIN32) && !defined(__EMSCRIPTEN__)
 		/**
+		 * \~english
 		 * @brief Authorizes same-device BLAS validation and native instance packing for TLAS creation.
 		 * @note Native acceleration addresses are not public resource data; only this creation
 		 * function may read them, after checking the BLAS type and logical device.
+		 * \~chinese
+		 * @brief 授权 TLAS 创建函数校验同一设备的 BLAS 并打包原生实例。
+		 * @note 原生加速结构地址属于内部资源数据。只有此创建函数可在确认 BLAS 类型和逻辑设备之后读取地址。
+		 * \~
 		 */
 		friend AccelerationStructureBuildResources CreateTopLevelAccelerationStructure(
 		    d3d12::LogicalDevice*, std::span<AccelerationStructureInstance const>
@@ -491,9 +681,14 @@ export namespace fyuu_rhi {
 #endif // defined(_WIN32) && !defined(__EMSCRIPTEN__)
 #if !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
 		/**
+		 * \~english
 		 * @brief Authorizes same-device BLAS validation and native instance packing for TLAS creation.
 		 * @note Native acceleration addresses are not public resource data; only this creation
 		 * function may read them, after checking the BLAS type and logical device.
+		 * \~chinese
+		 * @brief 授权 TLAS 创建函数校验同一设备的 BLAS 并打包原生实例。
+		 * @note 原生加速结构地址属于内部资源数据。只有此创建函数可在确认 BLAS 类型和逻辑设备之后读取地址。
+		 * \~
 		 */
 		friend AccelerationStructureBuildResources CreateTopLevelAccelerationStructure(
 		    vulkan::LogicalDevice*, std::span<AccelerationStructureInstance const>
@@ -517,10 +712,22 @@ export namespace fyuu_rhi {
 			return static_cast<bool>(m_impl);
 		}
 
-		/// Creates a typed view over the byte range [offset, offset + range).
+		/**
+		 * \~english
+		 * Creates a typed view over the byte range [offset, offset + range).
+		 * \~chinese
+		 * 为字节区间 [offset, offset + range) 创建类型化视图。
+		 * \~
+		 */
 		View CreateBufferView(std::size_t offset, std::size_t range, ResourceFlags const& flags);
 
-		/// Creates a view over the selected mip and array-layer ranges.
+		/**
+		 * \~english
+		 * Creates a view over the selected mip and array-layer ranges.
+		 * \~chinese
+		 * 为选定的 mip 和数组层范围创建视图。
+		 * \~
+		 */
 		View CreateTextureView(
 		    std::size_t base_mip_lvl,
 		    std::size_t mip_lvl_cnt,
@@ -529,16 +736,35 @@ export namespace fyuu_rhi {
 		    ResourceFlags const& flags
 		);
 
-		/// Returns the byte size; calling this on a texture is an error.
+		/**
+		 * \~english
+		 * Returns the byte size; calling this on a texture is an error.
+		 * \~chinese
+		 * 返回字节数。对纹理调用会报错。
+		 * \~
+		 */
 		std::size_t GetBufferSize() const;
 
-		/// Returns the immutable creation flags.
+		/**
+		 * \~english
+		 * Returns the immutable creation flags.
+		 * \~chinese
+		 * 返回不可变的创建标志。
+		 * \~
+		 */
 		ResourceFlags GetFlags() const noexcept;
 
-		/// Returns texture dimensions; calling this on a buffer is an error.
+		/**
+		 * \~english
+		 * Returns texture dimensions; calling this on a buffer is an error.
+		 * \~chinese
+		 * 返回纹理尺寸。对缓冲区调用会报错。
+		 * \~
+		 */
 		ResourceTextureExtent GetTextureExtent() const;
 
 		/**
+		 * \~english
 		 * @brief Maps a host-visible or readback buffer interval.
 		 *
 		 * DeviceReadback mappings expose Read(), while HostVisible mappings expose
@@ -549,11 +775,24 @@ export namespace fyuu_rhi {
 		 * remaining bytes; the resolved size must be non-zero and a multiple of MapSizeAlignment.
 		 * @throws std::invalid_argument if the interval violates these portable alignment requirements.
 		 * @note Keep this Resource alive and do not move it while the mapping is active.
+		 * \~chinese
+		 * @brief 映射主机可见或回读缓冲区的一个区间。
+		 * DeviceReadback 映射提供 Read()，HostVisible 映射提供 Write()。使用此区间的 GPU 工作须已完成。纹理须先复制到缓冲区。返回的作用域对象持有映射，并在析构时自动解除映射。
+		 * @note offset 须为 MapOffsetAlignment 的倍数。大小为零时选择剩余字节，实际大小须非零且为 MapSizeAlignment 的倍数。
+		 * @throws std::invalid_argument 区间不符合跨后端的对齐要求。
+		 * @note 映射有效期间须保持此 Resource 存活且不移动。
+		 * \~
 		 */
 		ResourceMapScope Map(ResourceDataRange range);
 	};
 
-	/** @brief Scoped buffer mapping; its Resource must remain alive and unmoved until unmapping. */
+	/**
+	 * \~english
+	 * @brief Scoped buffer mapping; its Resource must remain alive and unmoved until unmapping.
+	 * \~chinese
+	 * @brief 带作用域的缓冲区映射。解除映射前，其 Resource 须存活且不能移动。
+	 * \~
+	 */
 	class ResourceMapScope {
 	private:
 		void* m_context = nullptr;
@@ -564,9 +803,14 @@ export namespace fyuu_rhi {
 		void (*m_Unmap)(void*, ResourceDataRange, bool) noexcept = nullptr;
 
 		/**
+		 * \~english
 		 * @brief Allows Resource::Map to pair a validated mapping with its unique unmap obligation.
 		 * @note The resource validates host access, range and alignment before mapping; a public
 		 * raw-pointer constructor would allow fabricated scopes and duplicate unmapping.
+		 * \~chinese
+		 * @brief 允许 Resource::Map 将经过校验的映射与唯一的解除映射责任关联。
+		 * @note 资源在映射前校验主机访问、范围和对齐。限制构造权限以防止伪造映射或重复解除。
+		 * \~
 		 */
 		friend ResourceMapScope Resource::Map(ResourceDataRange range);
 
@@ -591,24 +835,49 @@ export namespace fyuu_rhi {
 
 		~ResourceMapScope() noexcept;
 
-		/// Ends the mapping immediately. Calling Reset() again has no effect.
+		/**
+		 * \~english
+		 * Ends the mapping immediately. Calling Reset() again has no effect.
+		 * \~chinese
+		 * 立即解除映射。再次调用 Reset() 没有效果。
+		 * \~
+		 */
 		void Reset() noexcept;
 
-		/// Returns a read-only view of the mapped byte interval.
+		/**
+		 * \~english
+		 * Returns a read-only view of the mapped byte interval.
+		 * \~chinese
+		 * 返回映射字节区间的只读视图。
+		 * \~
+		 */
 		std::span<std::byte const> Read() noexcept {
 			return {m_data, m_size};
 		}
 
 		/**
+		 * \~english
 		 * @brief Copies bytes into the mapped interval.
 		 * @param data Bytes copied to the beginning of the mapped interval.
 		 * @throws std::logic_error if the resource was not created as HostVisible.
 		 * @throws std::out_of_range if @p data is larger than the mapped interval.
+		 * \~chinese
+		 * @brief 将字节复制到映射区间。
+		 * @param data 复制到映射区间起始位置的字节。
+		 * @throws std::logic_error 资源创建时未指定 HostVisible。
+		 * @throws std::out_of_range @p data 大于映射区间。
+		 * \~
 		 */
 		void Write(std::span<std::byte const> data);
 	};
 
-	/** @brief Instance of a triangle BLAS with a row-major 3x4 transform. */
+	/**
+	 * \~english
+	 * @brief Instance of a triangle BLAS with a row-major 3x4 transform.
+	 * \~chinese
+	 * @brief 使用行主序 3×4 变换矩阵的三角形 BLAS 实例。
+	 * \~
+	 */
 	struct AccelerationStructureInstance {
 		Resource const* bottom_level = nullptr;
 		float transform[12]{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
@@ -617,8 +886,14 @@ export namespace fyuu_rhi {
 		std::uint8_t mask = 0xffu;
 	};
 
-	/** @brief Resources used by an acceleration structure build.
+	/**
+	 * \~english
+	 * @brief Resources used by an acceleration structure build.
 	 * @note Supply a separate packed float3 vertex buffer for BLAS input.
+	 * \~chinese
+	 * @brief 构建加速结构所用的资源。
+	 * @note BLAS 输入使用单独的紧密排列 float3 顶点缓冲区。
+	 * \~
 	 */
 	struct AccelerationStructureBuildResources {
 		Resource structure;

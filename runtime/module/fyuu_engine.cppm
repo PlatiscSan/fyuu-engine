@@ -1,8 +1,15 @@
 /** @file fyuu_engine.cppm
+ * \~english
  * @brief Public C++ module for the FyuuEngine runtime library.
  * @see fyuu_engine::Runtime
  * @see fyuu_engine::World
  * @see fyuu_engine::Renderer
+ * \~chinese
+ * @brief FyuuEngine Runtime 库的公开 C++ 模块。
+ * @see fyuu_engine::Runtime
+ * @see fyuu_engine::World
+ * @see fyuu_engine::Renderer
+ * \~
  */
 export module fyuu_engine;
 export import fyuu_rhi;
