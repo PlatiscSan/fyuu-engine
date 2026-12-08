@@ -1,18 +1,24 @@
-# 散步模拟器
+# Walking Simulator
 
-这是一个第一人称散步示例。你可以沿土路穿过树林，走过草坡和风车。默认每次启动都会生成新地形。给 `--seed` 传入同一个数字，就能回到同一片地形。
+[简体中文](README.zh-CN.md)
 
-## 开始散步
+Explore an endless meadow and forest on foot. The terrain, vegetation, and collision geometry stream in around you. Use the same seed to revisit the same landscape.
 
-按[示例构建说明](../../README.zh-CN.md#构建和运行示例)配置 CMake。在单配置构建中，可执行文件位于 `bin/`。
+## Start walking
 
-```powershell
+Configure CMake, then build and run from the repository root. [Runtime example setup](../../README.md#build-and-run-the-examples)
+
+```sh
 cmake --build cmake-build/runtime --config RelWithDebInfo --target FyuuWalkingSimulator
-.\cmake-build\runtime\bin\RelWithDebInfo\FyuuWalkingSimulator.exe --seed 12345
+./cmake-build/runtime/bin/FyuuWalkingSimulator --seed 12345
 ```
 
-左键点击窗口后，移动鼠标环顾。用 WASD 或方向键行走，按住 Shift 快走。鼠标捕获时，第一次按 Esc 释放鼠标，再按一次退出。
+Multi-config builds put the executable in `bin/RelWithDebInfo/`. The executable is named `FyuuWalkingSimulator.exe` on Windows.
+
+Left-click the window to look around with the mouse. Walk with WASD or the arrow keys and hold Shift to walk faster. Esc releases mouse capture while active and exits when the mouse is free.
 
 ## Android
 
-在 SDL Android 工程中使用本示例的 [AndroidManifest.xml](android/AndroidManifest.xml)，并将仓库根目录的 CMake 工程接入 Gradle。打包 `FyuuWalkingSimulator` 生成的 `libmain.so`、SDL3 和所需的原生库。触屏左半边用于行走，右半边用于环顾。
+Point the SDL Android project's Gradle build at the repository's root CMake project. Package the `libmain.so` built by `FyuuWalkingSimulator`, SDL3, and the required native libraries. [Android manifest](android/AndroidManifest.xml)
+
+Use the left half of the touchscreen to walk and the right half to look around.

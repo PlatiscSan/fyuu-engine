@@ -14,6 +14,8 @@ else()
     target_link_libraries(FyuuWalkingSimulator PRIVATE SDL3::SDL3)
 endif()
 target_compile_features(FyuuWalkingSimulator PRIVATE cxx_std_23)
+embed_example_shaders(FyuuWalkingSimulator
+    world_lighting.slang meadow.slang sky.slang ground.slang leaves.slang grass.slang)
 collect_cxx_modules("${CMAKE_CURRENT_SOURCE_DIR}/module" "" walking_modules walking_internal walking_implementation)
 target_sources(FyuuWalkingSimulator PUBLIC
     FILE_SET walking_interfaces TYPE CXX_MODULES

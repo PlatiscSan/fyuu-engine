@@ -16,7 +16,8 @@ namespace walking_simulator {
 	/** @brief Places a timber windmill as a landmark beyond the meadow path. */
 	std::pair<fyuu_engine::PlacedStaticGeometry, fyuu_engine::RigidBody> CreateWindmill(
 	    fyuu_engine::World& world,
-	    siv::BasicPerlinNoise<float> const& perlin
+	    TerrainNoise const& perlin,
+	    ChunkCoordinate origin
 	) {
 		using fyuu_engine::Vector3;
 		constexpr std::array triangles{0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4,
@@ -97,8 +98,10 @@ namespace walking_simulator {
 			Panel(1.09f, 0, 1.78f, {.47f, .060f, .045f}, {.65f, .43f, .27f, 1});
 			Panel(3.40f, 0, 1.78f, {.47f, .060f, .045f}, {.65f, .43f, .27f, 1});
 		}
-		constexpr float x = -6, y = -10;
-		auto const ground = TerrainHeight(perlin, x, y);
+		constexpr float world_x = -6, world_y = -10;
+		auto const center = LocalChunkCenter({}, origin);
+		auto const x = center[0] + world_x, y = center[1] + world_y;
+		auto const ground = TerrainHeight(perlin, world_x, world_y);
 		auto mesh = world.PlaceStaticGeometry(
 		    fyuu_engine::Geometry{
 		        {positions, count},
@@ -116,25 +119,6 @@ namespace walking_simulator {
 		tower.shape = fyuu_engine::PhysicsBox{{1.18f, 1.07f, 2.25f}};
 		tower.position = {x, y, ground + 2.25f};
 		return {std::move(mesh), world.CreateRigidBody(tower)};
-	}
-
-	/** @brief Creates physical walls at the finite walking area boundaries. */
-	std::array<fyuu_engine::RigidBody, 4> CreateBoundaries(fyuu_engine::World& world) {
-		std::array<fyuu_engine::RigidBody, 4> colliders;
-
-		for (int side = 0; side < 4; ++side) {
-			fyuu_engine::RigidBodyDescriptor boundary;
-			boundary.motion = fyuu_engine::PhysicsMotion::Static;
-			bool along_x = side < 2;
-			float coordinate = side % 2 == 0 ? -45.5f : 45.5f;
-			boundary.shape = fyuu_engine::PhysicsBox{
-			    along_x ? fyuu_engine::Vector3{.5f, 46, 12} : fyuu_engine::Vector3{46, .5f, 12}
-			};
-			boundary.position = along_x ? fyuu_engine::Vector3{coordinate, 0, 0} :
-			                              fyuu_engine::Vector3{0, coordinate, 0};
-			colliders[side] = world.CreateRigidBody(boundary);
-		}
-		return colliders;
 	}
 
 } // namespace walking_simulator

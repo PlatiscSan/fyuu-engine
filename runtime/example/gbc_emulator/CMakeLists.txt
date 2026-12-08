@@ -17,6 +17,7 @@ collect_cxx_modules(
 )
 
 add_executable(FyuuGBC)
+embed_example_shaders(FyuuGBC display.slang)
 target_sources(FyuuGBC
     PRIVATE
         ${gbc_sources}

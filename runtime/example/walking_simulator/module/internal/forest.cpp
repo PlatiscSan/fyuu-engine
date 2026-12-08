@@ -2,12 +2,22 @@ module;
 #include <version>
 #if !defined(__cpp_lib_modules)
 #include <cstddef>
-#include <random>
+#include <utility>
+
+#include <vector>
+
+#include <algorithm>
+
 #include <cmath>
+
+#include <cstdint>
+
 #include <array>
+
+#include <random>
+
 #include <numbers>
 #endif
-#include <PerlinNoise.hpp>
 module walking_simulator:forest;
 #if defined(__cpp_lib_modules)
 import std;
@@ -15,18 +25,9 @@ import std;
 import fyuu_engine;
 import :environment;
 import :terrain;
+import :meadow;
 
 namespace walking_simulator {
-
-	/** @brief Keeps the bark, two canopy detail levels and collision body for one tree. */
-	struct MeadowTree {
-		fyuu_engine::PlacedStaticGeometry bark;
-		fyuu_engine::PlacedStaticGeometry near_canopy;
-		fyuu_engine::PlacedStaticGeometry far_canopy;
-		fyuu_engine::RigidBody body;
-	};
-
-	using Forest = std::array<MeadowTree, 32>;
 
 	/** @brief Keeps branch tips and both canopy detail levels on the same seeded tree shape. */
 	struct TreeShape {
@@ -38,7 +39,7 @@ namespace walking_simulator {
 		};
 		fyuu_engine::Vector3 elbow;
 		fyuu_engine::Vector3 fork;
-		std::array<Crown, 6> crowns;
+		std::array<Crown, s_crowns_per_tree> crowns;
 		fyuu_engine::Vector3 leaf_color;
 	};
 
@@ -86,17 +87,10 @@ namespace walking_simulator {
 	}
 
 	/** @brief Builds closed branch tubes with a shared cross section at each bend. */
-	auto CreateTreeBark(TreeShape const& shape) {
+	TreeBark CreateTreeBark(TreeShape const& shape) {
 		using fyuu_engine::Vector3;
-		constexpr int sides = 6;
-		constexpr auto tube_vertices = 2 * sides * 6 + 2 * (sides - 2) * 3;
-		constexpr auto vertices =
-		    (1 + std::tuple_size_v<decltype(TreeShape::crowns)>)*tube_vertices;
-		struct Bark {
-			float positions[vertices][3];
-			float colors[vertices][4];
-		};
-		Bark bark;
+		constexpr int sides = s_bark_sides;
+		TreeBark bark;
 		std::size_t vertex = 0;
 		auto Triangle = [&](Vector3 const& a, Vector3 const& b, Vector3 const& c, float tint) {
 			std::array const color{.49f * tint, .34f * tint, .23f * tint, 1.0f};
@@ -159,17 +153,10 @@ namespace walking_simulator {
 	}
 
 	/** @brief Distributes leaf-cluster cards over flattened crowns with smoothly varying radial normals. */
-	template <std::size_t CardsPerCrown> auto CreateTreeCanopy(TreeShape const& shape) {
+	template <std::size_t CardsPerCrown>
+	TreeCanopy<CardsPerCrown> CreateTreeCanopy(TreeShape const& shape) {
 		using fyuu_engine::Vector3;
-		constexpr auto vertices =
-		    std::tuple_size_v<decltype(TreeShape::crowns)> * CardsPerCrown * 6;
-		struct Canopy {
-			float positions[vertices][3];
-			float normals[vertices][3];
-			float uv[vertices][2];
-			float colors[vertices][4];
-		};
-		Canopy canopy;
+		TreeCanopy<CardsPerCrown> canopy;
 		std::size_t vertex = 0;
 		for (auto const& crown : shape.crowns) {
 			auto const& center = crown.center;
@@ -225,65 +212,84 @@ namespace walking_simulator {
 		return canopy;
 	}
 
-	/** @brief Places a shared branch mesh and two shared canopy meshes across the meadow. */
-	Forest CreateForest(
-	    fyuu_engine::World& world,
-	    siv::BasicPerlinNoise<float> const& perlin,
-	    std::uint32_t seed
-	) {
+	ForestAssets CreateForestAssets(std::uint32_t seed) {
+		ForestAssets assets;
 		std::mt19937 random{seed};
-		struct TreeMeshes {
-			decltype(CreateTreeBark(std::declval<TreeShape const&>())) bark;
-			decltype(CreateTreeCanopy<16>(std::declval<TreeShape const&>())) near;
-			decltype(CreateTreeCanopy<7>(std::declval<TreeShape const&>())) far;
-		};
-		std::array<TreeMeshes, 4> variants;
-		for (std::size_t i = 0; i < variants.size(); ++i) {
+		for (std::size_t i = 0; i < assets.variants.size(); ++i) {
 			auto const shape = CreateTreeShape(random, i);
-			variants[i] =
-			    {CreateTreeBark(shape), CreateTreeCanopy<16>(shape), CreateTreeCanopy<7>(shape)};
+			assets.variants[i] = {
+			    CreateTreeBark(shape),
+			    CreateTreeCanopy<s_near_canopy_cards>(shape),
+			    CreateTreeCanopy<s_far_canopy_cards>(shape)
+			};
 		}
-		auto const near_material = CreateCanopyMaterial(false);
-		auto const far_material = CreateCanopyMaterial(true);
-		constexpr auto topology = fyuu_engine::GeometryTopology::TriangleList;
-		Forest trees;
-		std::size_t index = 0;
-		for (int y = -3; y <= 3; ++y) {
-			for (int x = -3; x <= 3; ++x) {
-				if (x == 0 || y == 0 || (x == 1 && y > 0) || (x == -1 && y == -1)) {
+		assets.near_material = CreateCanopyMaterial(false);
+		assets.far_material = CreateCanopyMaterial(true);
+		return assets;
+	}
+
+	/** @brief Generates the same trees for a tile regardless of its load order or scene origin. */
+	std::vector<MeadowTree> PlantChunk(
+	    fyuu_engine::World& world,
+	    TerrainNoise const& noise,
+	    ChunkCoordinate chunk,
+	    ChunkCoordinate origin,
+	    std::uint32_t seed,
+	    ForestAssets const& assets
+	) {
+		auto const chunk_x = static_cast<std::uint64_t>(chunk[0]);
+		auto const chunk_y = static_cast<std::uint64_t>(chunk[1]);
+		std::seed_seq sequence{
+		    seed,
+		    static_cast<std::uint32_t>(chunk_x), static_cast<std::uint32_t>(chunk_x >> 32),
+		    static_cast<std::uint32_t>(chunk_y), static_cast<std::uint32_t>(chunk_y >> 32)
+		};
+		std::mt19937 random(sequence);
+		std::vector<MeadowTree> trees;
+		auto const center = LocalChunkCenter(chunk, origin);
+		constexpr int spacing = 8;
+		for (int y = spacing / 2 - s_chunk_half; y < s_chunk_half; y += spacing) {
+			for (int x = spacing / 2 - s_chunk_half; x < s_chunk_half; x += spacing) {
+				if (TreeRandom(random) > .24f) {
 					continue;
 				}
-				auto const cx = x * 8.0f + std::lerp(-2.8f, 2.8f, TreeRandom(random));
-				auto const cy = y * 8.0f + std::lerp(-2.6f, 2.6f, TreeRandom(random));
-				auto const ground = TerrainHeight(perlin, cx, cy) - .04f;
+				auto const tx = x + std::lerp(-2.8f, 2.8f, TreeRandom(random));
+				auto const ty = y + std::lerp(-2.8f, 2.8f, TreeRandom(random));
+				auto const wx = double(chunk[0]) * s_chunk_size + tx;
+				auto const wy = double(chunk[1]) * s_chunk_size + ty;
+				if (std::abs(wx) < 2.8 || std::abs(wy + 4) < 2.8 ||
+				    (chunk == ChunkCoordinate{} && std::hypot(wx + 6, wy + 10) < 4)) {
+					continue;
+				}
+				auto const ground = TerrainHeight(noise, wx, wy) - .04f;
 				auto const scale = std::lerp(.71f, 1.38f, TreeRandom(random));
 				auto const half_angle = std::numbers::pi_v<float> * TreeRandom(random);
-				auto const& [bark, near, far] = variants[random() % variants.size()];
+				auto const& [bark, near, far] = assets.variants[random() % assets.variants.size()];
 				fyuu_engine::Transform const transform{
-				    {cx, cy, ground},
+				    {center[0] + tx, center[1] + ty, ground},
 				    {0, 0, std::sin(half_angle), std::cos(half_angle)},
 				    {scale, scale, scale}
 				};
-				auto& tree = trees[index++];
-				tree.bark = world.PlaceStaticGeometry(
-				    {bark.positions, {}, topology, {}, bark.colors, {}, {}},
-				    transform
+				constexpr auto topology = fyuu_engine::GeometryTopology::TriangleList;
+				auto bark_placement = world.PlaceStaticGeometry(
+				    {bark.positions, {}, topology, {}, bark.colors, {}, {}}, transform
 				);
-				tree.near_canopy = world.PlaceStaticGeometry(
-				    {near.positions, near.normals, topology, near.uv, near.colors, {}, {}},
-				    transform
+				auto near_canopy = world.PlaceStaticGeometry(
+				    {near.positions, near.normals, topology, near.uv, near.colors, {}, {}}, transform
 				);
-				tree.far_canopy = world.PlaceStaticGeometry(
-				    {far.positions, far.normals, topology, far.uv, far.colors, {}, {}},
-				    transform
+				auto far_canopy = world.PlaceStaticGeometry(
+				    {far.positions, far.normals, topology, far.uv, far.colors, {}, {}}, transform
 				);
-				tree.near_canopy.SetMaterial(near_material);
-				tree.far_canopy.SetMaterial(far_material);
+				near_canopy.SetMaterial(assets.near_material);
+				far_canopy.SetMaterial(assets.far_material);
 				fyuu_engine::RigidBodyDescriptor trunk;
 				trunk.motion = fyuu_engine::PhysicsMotion::Static;
 				trunk.shape = fyuu_engine::PhysicsBox{{.19f * scale, .19f * scale, .75f * scale}};
-				trunk.position = {cx, cy, ground + .75f * scale};
-				tree.body = world.CreateRigidBody(trunk);
+				trunk.position = {transform.position[0], transform.position[1], ground + .75f * scale};
+				trees.push_back({
+				    std::move(bark_placement), std::move(near_canopy), std::move(far_canopy),
+				    world.CreateRigidBody(trunk)
+				});
 			}
 		}
 		return trees;

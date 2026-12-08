@@ -13,7 +13,7 @@ cmake -S . -B cmake-build/runtime -DCMAKE_TOOLCHAIN_FILE=path/to/vcpkg/scripts/b
 cmake --build cmake-build/runtime --config RelWithDebInfo --target FyuuRuntimeExamples
 ```
 
-- 用第一人称相机探索程序生成的地形，行走时使用刚体碰撞。[散步模拟器](example/walking_simulator/README.md)
+- 用第一人称相机探索程序生成的地形，行走时使用刚体碰撞。[散步模拟器](example/walking_simulator/README.zh-CN.md)
 - 在桌面应用中运行 GB 和 GBC 卡带，并用 Runtime 呈现画面。[FyuuGBC](example/gbc_emulator/README.zh-CN.md)
 
 ## 接入应用
