@@ -22,6 +22,7 @@ module fyuu_engine:runtime_impl;
 import std;
 #endif // defined(__cpp_lib_modules)
 import :log;
+import :physics_runtime;
 import :updates;
 import :configuration;
 import :lua;
@@ -44,6 +45,7 @@ namespace fyuu_engine {
 		std::shared_ptr<spdlog::sinks::sink> rhi_output;
 		scripting::LuaState lua; ///< Owns the Lua backend when selected by the Script subsystem.
 		scripting::AngelScriptEngine angelscript; ///< Owns the AngelScript backend when selected.
+		PhysicsDomain physics; ///< Keeps Jolt registered until the update worker has stopped.
 		UpdateWorker updates;
 		Subsystem subsystems;
 		world::GeometryRecords geometry_records;

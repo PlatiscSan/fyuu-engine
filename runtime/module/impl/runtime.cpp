@@ -489,7 +489,7 @@ namespace fyuu_engine {
 	}
 
 	Runtime::Runtime(RuntimeDescriptor const& descriptor) :
-	    m_state{[&descriptor]() -> decltype(m_state) {
+	    m_state{std::in_place, [&descriptor]() -> RuntimeImplementation {
 		    static std::atomic_size_t s_next_runtime = 1u;
 		    std::size_t runtime_id = s_next_runtime.fetch_add(1u, std::memory_order::relaxed);
 		    ValidateDescriptor(descriptor);
@@ -555,7 +555,7 @@ namespace fyuu_engine {
 		    if ((languages & ScriptLanguage::AngelScript) != ScriptLanguage::None) {
 			    angelscript = scripting::CreateAngelScriptEngine();
 		    }
-		    return decltype(m_state){
+		    return RuntimeImplementation{
 		        runtime_id,
 		        descriptor.application_name,
 		        fyuu_rhi::Version{
@@ -567,11 +567,12 @@ namespace fyuu_engine {
 		        std::move(rhi_output),
 		        std::move(lua),
 		        std::move(angelscript),
+		        PhysicsDomain{subsystems},
 		        UpdateWorker{descriptor.subsystems, options.physics, options.animation},
 		        subsystems,
 		        world::GeometryRecords::Open(descriptor)
 		    };
-	    }()} {
+	    }} {
 	}
 
 	Runtime::~Runtime() {

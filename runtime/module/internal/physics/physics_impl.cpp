@@ -80,6 +80,8 @@ namespace {
 	BroadPhase s_broad_phase;
 	BroadFilter s_broad_filter;
 	PairFilter s_pair_filter;
+	/** @brief Serializes registration and retirement of Jolt's process-wide factory. */
+	std::mutex s_physics_domain_mutex;
 
 	/** @brief Jolt resources remain private and are used only by one Runtime update thread after admission. */
 	struct NativePhysics {
@@ -451,6 +453,7 @@ namespace fyuu_engine {
 		if ((enabled & Subsystem::Physics) == Subsystem::None) {
 			return;
 		}
+		std::scoped_lock lock(s_physics_domain_mutex);
 		if (JPH::Factory::sInstance) {
 			throw std::logic_error{"Jolt factory is already owned outside this Runtime"};
 		}
@@ -468,6 +471,7 @@ namespace fyuu_engine {
 	}
 	PhysicsDomain::~PhysicsDomain() noexcept {
 		if (m_factory) {
+			std::scoped_lock lock(s_physics_domain_mutex);
 			JPH::UnregisterTypes();
 			JPH::Factory::sInstance = nullptr;
 			m_factory.reset();
