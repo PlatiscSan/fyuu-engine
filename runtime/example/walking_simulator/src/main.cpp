@@ -38,6 +38,7 @@
 #endif
 #include <boost/scope/scope_exit.hpp>
 #include <frozen/map.h>
+#include <frozen/unordered_map.h>
 #include <PerlinNoise.hpp>
 #if defined(__cpp_lib_modules)
 import std;
@@ -149,96 +150,121 @@ namespace {
 		input.pitch = std::clamp(input.pitch + pitch, -max_pitch, max_pitch);
 	}
 
-	/** @brief Maps touch drags to movement and look input. */
-	void ProcessTouch(Controls& controls, SDL_TouchFingerEvent const& event) {
-		if (event.type == SDL_EVENT_FINGER_DOWN) {
-			if (event.x < .5f && !controls.movement_finger) {
-				controls.movement_finger = event.fingerID;
-				controls.touch_origin = {event.x, event.y};
-			} else if (!controls.look_finger) {
-				controls.look_finger = event.fingerID;
-			}
-		} else if (event.type == SDL_EVENT_FINGER_MOTION) {
-			if (controls.movement_finger == event.fingerID) {
-				constexpr float full_stride_drag = .12f;
-				controls.input.sideways = std::clamp(
-				    (event.x - controls.touch_origin[0]) / full_stride_drag,
-				    -1.0f,
-				    1.0f
-				);
-				controls.input.forward = std::clamp(
-				    (controls.touch_origin[1] - event.y) / full_stride_drag,
-				    -1.0f,
-				    1.0f
-				);
-			} else if (controls.look_finger == event.fingerID) {
-				constexpr float touch_radians_per_screen = 3.5f;
-				AdjustLook(
-				    controls.input,
-				    event.dx * touch_radians_per_screen,
-				    event.dy * touch_radians_per_screen
-				);
-			}
-		} else {
-			if (controls.movement_finger == event.fingerID) {
-				controls.movement_finger.reset();
-				controls.input.forward = controls.input.sideways = 0;
-			}
-			if (controls.look_finger == event.fingerID) {
-				controls.look_finger.reset();
-			}
+	/** @brief Keeps the tracked capture state in sync with SDL's relative mouse mode. */
+	void SetMouseCapture(SDL_Window* window, Controls& controls, bool captured) {
+		if (!SDL_SetWindowRelativeMouseMode(window, captured)) {
+			throw std::runtime_error{SDL_GetError()};
 		}
+		controls.captured = captured;
 	}
+
+	bool StopProcessing(SDL_Window*, Controls&, SDL_Event const&) {
+		return false;
+	}
+
+	/** @brief Releases mouse capture on Escape, or exits if the cursor is already free. */
+	bool OnKeyDown(SDL_Window* window, Controls& controls, SDL_Event const& event) {
+		if (event.key.key != SDLK_ESCAPE) {
+			return true;
+		}
+		if (!controls.captured) {
+			return false;
+		}
+		SetMouseCapture(window, controls, false);
+		return true;
+	}
+
+	bool OnMouseButtonDown(SDL_Window* window, Controls& controls, SDL_Event const& event) {
+		if (event.button.button == SDL_BUTTON_LEFT && event.button.which != SDL_TOUCH_MOUSEID) {
+			SetMouseCapture(window, controls, true);
+		}
+		return true;
+	}
+
+	bool OnMouseMotion(SDL_Window*, Controls& controls, SDL_Event const& event) {
+		if (controls.captured && event.motion.which != SDL_TOUCH_MOUSEID) {
+			constexpr float mouse_radians_per_pixel = .0025f;
+			AdjustLook(
+			    controls.input,
+			    event.motion.xrel * mouse_radians_per_pixel,
+			    event.motion.yrel * mouse_radians_per_pixel
+			);
+		}
+		return true;
+	}
+
+	bool OnFingerDown(SDL_Window*, Controls& controls, SDL_Event const& event) {
+		auto const& finger = event.tfinger;
+		if (finger.x < .5f && !controls.movement_finger) {
+			controls.movement_finger = finger.fingerID;
+			controls.touch_origin = {finger.x, finger.y};
+		} else if (!controls.look_finger) {
+			controls.look_finger = finger.fingerID;
+		}
+		return true;
+	}
+
+	bool OnFingerMotion(SDL_Window*, Controls& controls, SDL_Event const& event) {
+		auto const& finger = event.tfinger;
+		if (controls.movement_finger == finger.fingerID) {
+			constexpr float full_stride_drag = .12f;
+			controls.input.sideways =
+			    std::clamp((finger.x - controls.touch_origin[0]) / full_stride_drag, -1.0f, 1.0f);
+			controls.input.forward =
+			    std::clamp((controls.touch_origin[1] - finger.y) / full_stride_drag, -1.0f, 1.0f);
+		} else if (controls.look_finger == finger.fingerID) {
+			constexpr float touch_radians_per_screen = 3.5f;
+			AdjustLook(
+			    controls.input,
+			    finger.dx * touch_radians_per_screen,
+			    finger.dy * touch_radians_per_screen
+			);
+		}
+		return true;
+	}
+
+	bool OnFingerRelease(SDL_Window*, Controls& controls, SDL_Event const& event) {
+		if (controls.movement_finger == event.tfinger.fingerID) {
+			controls.movement_finger.reset();
+			controls.input.forward = controls.input.sideways = 0;
+		}
+		if (controls.look_finger == event.tfinger.fingerID) {
+			controls.look_finger.reset();
+		}
+		return true;
+	}
+
+	/** @brief Clears held input when the window or application loses focus. */
+	bool ResetControls(SDL_Window* window, Controls& controls, SDL_Event const&) {
+		SetMouseCapture(window, controls, false);
+		controls.movement_finger.reset();
+		controls.look_finger.reset();
+		controls.input.forward = controls.input.sideways = 0;
+		return true;
+	}
+
+	using EventHandler = bool (*)(SDL_Window*, Controls&, SDL_Event const&);
+	constexpr auto s_event_handlers = frozen::make_unordered_map<Uint32, EventHandler>(
+	    {{SDL_EVENT_QUIT, StopProcessing},
+		 {SDL_EVENT_WINDOW_CLOSE_REQUESTED, StopProcessing},
+		 {SDL_EVENT_KEY_DOWN, OnKeyDown},
+		 {SDL_EVENT_MOUSE_BUTTON_DOWN, OnMouseButtonDown},
+		 {SDL_EVENT_MOUSE_MOTION, OnMouseMotion},
+		 {SDL_EVENT_FINGER_DOWN, OnFingerDown},
+		 {SDL_EVENT_FINGER_MOTION, OnFingerMotion},
+		 {SDL_EVENT_FINGER_UP, OnFingerRelease},
+		 {SDL_EVENT_FINGER_CANCELED, OnFingerRelease},
+		 {SDL_EVENT_WINDOW_FOCUS_LOST, ResetControls},
+		 {SDL_EVENT_WILL_ENTER_BACKGROUND, ResetControls}}
+	);
 
 	/** @brief Polls window events and accumulates controls for the next frame. */
 	bool ProcessEvents(SDL_Window* window, Controls& controls) {
 		SDL_Event event;
 		while (SDL_PollEvent(&event)) {
-			if (event.type == SDL_EVENT_QUIT || event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) {
+			auto const handler = s_event_handlers.find(event.type);
+			if (handler != s_event_handlers.end() && !handler->second(window, controls, event)) {
 				return false;
-			}
-			if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_ESCAPE) {
-				if (!controls.captured) {
-					return false;
-				}
-				if (!SDL_SetWindowRelativeMouseMode(window, false)) {
-					throw std::runtime_error{SDL_GetError()};
-				}
-				controls.captured = false;
-			} else if (
-			    event.type == SDL_EVENT_MOUSE_BUTTON_DOWN &&
-			    event.button.button == SDL_BUTTON_LEFT && event.button.which != SDL_TOUCH_MOUSEID
-			) {
-				if (!SDL_SetWindowRelativeMouseMode(window, true)) {
-					throw std::runtime_error{SDL_GetError()};
-				}
-				controls.captured = true;
-			} else if (
-			    event.type == SDL_EVENT_FINGER_DOWN || event.type == SDL_EVENT_FINGER_MOTION ||
-			    event.type == SDL_EVENT_FINGER_UP || event.type == SDL_EVENT_FINGER_CANCELED
-			) {
-				ProcessTouch(controls, event.tfinger);
-			} else if (
-			    event.type == SDL_EVENT_WINDOW_FOCUS_LOST ||
-			    event.type == SDL_EVENT_WILL_ENTER_BACKGROUND
-			) {
-				if (!SDL_SetWindowRelativeMouseMode(window, false)) {
-					throw std::runtime_error{SDL_GetError()};
-				}
-				controls.captured = false;
-				controls.movement_finger.reset();
-				controls.look_finger.reset();
-				controls.input.forward = controls.input.sideways = 0;
-			} else if (
-			    event.type == SDL_EVENT_MOUSE_MOTION && event.motion.which != SDL_TOUCH_MOUSEID &&
-			    controls.captured
-			) {
-				constexpr float mouse_radians_per_pixel = .0025f;
-				AdjustLook(
-				    controls.input,
-				    event.motion.xrel * mouse_radians_per_pixel,
-				    event.motion.yrel * mouse_radians_per_pixel
-				);
 			}
 		}
 		return true;
