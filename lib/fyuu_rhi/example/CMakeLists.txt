@@ -32,7 +32,7 @@ if(WIN32)
 endif()
 
 add_library(FyuuRHIExampleWindow STATIC)
-target_sources(FyuuRHIExampleWindow PUBLIC FILE_SET CXX_MODULES FILES example_window.cppm)
+target_sources(FyuuRHIExampleWindow PUBLIC FILE_SET CXX_MODULES FILES common/example_window.cppm)
 target_link_libraries(FyuuRHIExampleWindow PUBLIC FyuuRHI SDL3::SDL3)
 disable_rtti(FyuuRHIExampleWindow)
 
