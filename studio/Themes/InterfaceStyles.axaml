@@ -1,0 +1,42 @@
+<ResourceDictionary xmlns="https://github.com/avaloniaui"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <!-- @brief Soft control outlines and a continuous navigation surface. -->
+    <ResourceDictionary x:Key="Rounded">
+        <CornerRadius x:Key="ControlCornerRadius">8</CornerRadius>
+        <CornerRadius x:Key="OverlayCornerRadius">12</CornerRadius>
+        <BoxShadows x:Key="StudioNavigationRule">0 0 0 0 #00000000</BoxShadows>
+    </ResourceDictionary>
+
+    <!-- @brief Squared controls and a navigation bar with a separator. -->
+    <ResourceDictionary x:Key="Compact">
+        <CornerRadius x:Key="ControlCornerRadius">2</CornerRadius>
+        <CornerRadius x:Key="OverlayCornerRadius">4</CornerRadius>
+        <BoxShadows x:Key="StudioNavigationRule">inset 0 -1 0 0 #605B7A9F</BoxShadows>
+    </ResourceDictionary>
+
+    <!-- @brief Spacing resources for comfortable controls and menus. -->
+    <ResourceDictionary x:Key="Comfortable">
+        <Thickness x:Key="ButtonPadding">14,7</Thickness>
+        <Thickness x:Key="MenuBarItemPadding">12,2</Thickness>
+        <Thickness x:Key="MenuFlyoutItemThemePaddingNarrow">12,6</Thickness>
+        <Thickness x:Key="StudioMenuPadding">8,3</Thickness>
+        <Thickness x:Key="StudioCardPadding">12</Thickness>
+        <Thickness x:Key="StudioDialogPadding">24</Thickness>
+        <x:Double x:Key="StudioThemePageSpacing">18</x:Double>
+    </ResourceDictionary>
+
+    <!-- @brief Spacing resources for dense controls and menus. -->
+    <ResourceDictionary x:Key="Dense">
+        <Thickness x:Key="ButtonPadding">9,4</Thickness>
+        <Thickness x:Key="MenuBarItemPadding">8,0</Thickness>
+        <Thickness x:Key="MenuFlyoutItemThemePaddingNarrow">8,3</Thickness>
+        <Thickness x:Key="StudioMenuPadding">4,1</Thickness>
+        <Thickness x:Key="StudioCardPadding">8</Thickness>
+        <Thickness x:Key="StudioDialogPadding">16</Thickness>
+        <x:Double x:Key="StudioThemePageSpacing">12</x:Double>
+    </ResourceDictionary>
+
+    <!-- @brief Shared elevation and motion values used by the appearance options. -->
+    <BoxShadows x:Key="StudioLayeredShadow">0 4 12 0 #26081022</BoxShadows>
+    <PageSlide x:Key="StudioPageSlide" Duration="0:0:0.24" Orientation="Horizontal" FillMode="Forward" />
+</ResourceDictionary>

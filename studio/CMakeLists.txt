@@ -1,55 +1,45 @@
-cmake_minimum_required(VERSION 4.2.3)
+set(FYUU_STUDIO_PROJECT "${CMAKE_CURRENT_SOURCE_DIR}/FyuuStudio.csproj")
+find_program(FYUU_DOTNET_EXECUTABLE dotnet REQUIRED)
 
-project(FyuuStudio LANGUAGES NONE)
-
-if(CMAKE_GENERATOR MATCHES "Visual Studio")
-	set(FYUU_STUDIO_RUNTIME_DIRECTORY
-		"${PROJECT_ROOT_DIR}/cmake-build/dotnet/bin/$<CONFIG>/FyuuStudio"
-	)
-	add_custom_target(FyuuStudioNativeDeploy
-		COMMAND ${CMAKE_COMMAND}
-			-DFYUU_RUNTIME_LIBRARY=$<TARGET_FILE:FyuuEngine>
-			-DFYUU_RUNTIME_DESTINATION=${FYUU_STUDIO_RUNTIME_DIRECTORY}
-			-DFYUU_RUNTIME_SEARCH_DIRECTORY=$<IF:$<CONFIG:Debug>,${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/debug/bin,${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/bin>
-			-P "${PROJECT_ROOT_DIR}/cmake/deploy_runtime_dependencies.cmake"
-		DEPENDS FyuuEngine
-		VERBATIM
-	)
-	if(WIN32 AND DEFINED VCPKG_INSTALLED_DIR AND DEFINED VCPKG_TARGET_TRIPLET)
-		set(FYUU_STUDIO_DXC_DIRECTORY
-			"${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/bin"
-		)
-		foreach(FYUU_STUDIO_DXC_RUNTIME IN ITEMS dxcompiler.dll dxil.dll)
-			if(EXISTS "${FYUU_STUDIO_DXC_DIRECTORY}/${FYUU_STUDIO_DXC_RUNTIME}")
-				add_custom_command(TARGET FyuuStudioNativeDeploy POST_BUILD
-					COMMAND ${CMAKE_COMMAND} -E copy_if_different
-						"${FYUU_STUDIO_DXC_DIRECTORY}/${FYUU_STUDIO_DXC_RUNTIME}"
-						"${FYUU_STUDIO_RUNTIME_DIRECTORY}"
-					VERBATIM
-				)
-			endif()
-		endforeach()
-	endif()
+if(CMAKE_GENERATOR MATCHES "^Visual Studio")
 	include_external_msproject(
 		FyuuStudio
-		"${CMAKE_CURRENT_SOURCE_DIR}/FyuuStudio.csproj"
-		TYPE FAE04EC0-301F-11D3-BF4B-00C04F79EFBC
-		PLATFORM AnyCPU
+		"${FYUU_STUDIO_PROJECT}"
+		TYPE "9A19103F-16F7-4668-BE54-9A1E7A4F7556"
+		PLATFORM "Any CPU"
 		FyuuEngine
 	)
-	# Deploy the native Runtime used by optional preview.
-	add_dependencies(FyuuStudio FyuuStudioNativeDeploy)
 else()
-	find_program(DOTNET_EXECUTABLE dotnet REQUIRED)
-	add_custom_target(FyuuStudio
-		COMMAND ${DOTNET_EXECUTABLE} build
-			"${CMAKE_CURRENT_SOURCE_DIR}/FyuuStudio.csproj"
-			--configuration Release
-			--property:FyuuNativeOutputDir=$<TARGET_FILE_DIR:FyuuEngine>
-			--property:OutputPath=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/FyuuStudio/
-			--property:BaseIntermediateOutputPath=${CMAKE_BINARY_DIR}/obj/FyuuStudio/
-			--property:MSBuildProjectExtensionsPath=${CMAKE_BINARY_DIR}/obj/FyuuStudio/
+	file(GLOB FYUU_STUDIO_SOURCES CONFIGURE_DEPENDS
+		"${CMAKE_CURRENT_SOURCE_DIR}/Interop/*.cs"
+		"${CMAKE_CURRENT_SOURCE_DIR}/Documents/*.cs"
+		"${CMAKE_CURRENT_SOURCE_DIR}/Runtime/*.cs"
+		"${CMAKE_CURRENT_SOURCE_DIR}/Startup/*.cs"
+		"${CMAKE_CURRENT_SOURCE_DIR}/Themes/*.axaml"
+		"${CMAKE_CURRENT_SOURCE_DIR}/Themes/*.cs"
+		"${CMAKE_CURRENT_SOURCE_DIR}/ViewModels/*.cs"
+		"${CMAKE_CURRENT_SOURCE_DIR}/Views/*.axaml"
+		"${CMAKE_CURRENT_SOURCE_DIR}/Views/*.cs"
+	)
+	add_custom_target(FyuuStudio ALL
+		COMMAND "${FYUU_DOTNET_EXECUTABLE}" build "${FYUU_STUDIO_PROJECT}"
+			--configuration "$<CONFIG>"
+			--artifacts-path "${CMAKE_CURRENT_BINARY_DIR}/artifacts"
+			"-p:FyuuNativeOutputDir=$<TARGET_FILE_DIR:FyuuEngine>"
 		DEPENDS FyuuEngine
-		USES_TERMINAL
+		SOURCES "${FYUU_STUDIO_PROJECT}" Program.cs App.axaml App.axaml.cs ${FYUU_STUDIO_SOURCES}
+		VERBATIM
 	)
 endif()
+
+add_custom_target(FyuuStudioGenerateBindings
+	COMMAND "${FYUU_DOTNET_EXECUTABLE}" tool restore
+	COMMAND "${FYUU_DOTNET_EXECUTABLE}" tool run ClangSharpPInvokeGenerator
+		"@studio/generate-bindings.rsp"
+		--output "${CMAKE_CURRENT_BINARY_DIR}/FyuuNative.g.cs"
+	COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+		"${CMAKE_CURRENT_BINARY_DIR}/FyuuNative.g.cs"
+		"${CMAKE_CURRENT_SOURCE_DIR}/Interop/FyuuNative.g.cs"
+	WORKING_DIRECTORY "${PROJECT_ROOT_DIR}"
+	VERBATIM
+)

@@ -29,6 +29,7 @@ module;
 #include <boost/scope/scope_exit.hpp>
 #include <boost/scope/unique_resource.hpp>
 export module fyuu_engine:renderer;
+import :render_types;
 #if defined(__cpp_lib_modules)
 import std;
 #endif
@@ -47,6 +48,21 @@ export namespace fyuu_engine {
 
 	class RenderOutputDeleter;
 	class RenderOperation;
+
+	/**
+	 * \~english
+	 * @brief Reports whether this engine build includes the requested rendering backend.
+	 * @param backend Backend to check. Unknown tests for any included backend.
+	 * @return Whether the requested backend is included in the build.
+	 * @note This query acquires no renderer or device resources.
+	 * \~chinese
+	 * @brief 查询本引擎构建是否包含指定渲染后端。
+	 * @param backend 要查询的后端。Unknown 检查是否包含任一后端。
+	 * @return 本构建是否包含所请求的后端。
+	 * @note 查询不获取渲染器或设备资源。
+	 * \~
+	 */
+	[[nodiscard]] bool IsRenderBackendBuiltIn(RenderBackend backend) noexcept;
 
 	/**
 	 * \~english
@@ -73,7 +89,7 @@ export namespace fyuu_engine {
 	struct RenderOutputDescriptor {
 		std::uint32_t width = 1;
 		std::uint32_t height = 1;
-		fyuu_rhi::ResourceFlagBits color_format = fyuu_rhi::ResourceFlagBits::R8G8B8A8Unorm;
+		ResourceFlagBits color_format = ResourceFlagBits::R8G8B8A8Unorm;
 		std::optional<PlatformHandle> window; /**<
 		 * \~english
 		 * Native window borrowed through retirement of its in-flight frames.
@@ -89,7 +105,7 @@ export namespace fyuu_engine {
 		 * \~
 		 */
 		bool vertical_sync = true;
-		fyuu_rhi::ColorClearValue clear{0, 0, 0, 1};
+		ColorClearValue clear{0, 0, 0, 1};
 	};
 	/**
 	 * \~english
@@ -113,7 +129,7 @@ export namespace fyuu_engine {
 		 * 此 Renderer 返回的 RenderOutput 的 ID。
 		 * \~
 		 */
-		fyuu_rhi::execution::Viewport viewport; /**<
+		Viewport viewport; /**<
 		 * \~english
 		 * Viewport within the target output in pixels.
 		 * \~chinese
@@ -192,9 +208,9 @@ export namespace fyuu_engine {
 	struct VendorPreference {
 		/**
 		 * \~english
-		 * @brief Vendor identifier compared with PhysicalDevice::Info::vendor_id.
+		 * @brief Vendor identifier compared with PhysicalDeviceInfo::vendor_id.
 		 * \~chinese
-		 * @brief 与 PhysicalDevice::Info::vendor_id 比较的厂商标识。
+		 * @brief 与 PhysicalDeviceInfo::vendor_id 比较的厂商标识。
 		 * \~
 		 */
 		std::uint32_t vendor_id;
@@ -214,7 +230,7 @@ export namespace fyuu_engine {
 		 * @brief 选中的能力都须由适配器报告。
 		 * \~
 		 */
-		fyuu_rhi::PhysicalDevice::Capabilities required;
+		PhysicalDeviceCapabilities required;
 	};
 	/**
 	 * \~english
@@ -239,7 +255,7 @@ export namespace fyuu_engine {
 	 */
 	class Renderer {
 	private:
-		fyuu_rhi::Backend m_backend;
+		RenderBackend m_backend;
 		/**
 		 * \~english
 		 * @brief Owns device resources and queued submissions at a stable address across Renderer moves.
@@ -315,7 +331,7 @@ export namespace fyuu_engine {
 		 * @brief 接管已准备的设备。通过 Runtime::CreateRenderer 创建渲染器。
 		 * \~
 		 */
-		Renderer(fyuu_rhi::Backend backend, std::shared_ptr<rendering::GeometryCache> const& geometry);
+		Renderer(RenderBackend backend, std::shared_ptr<rendering::GeometryCache> const& geometry);
 		Renderer(Renderer const&) = delete;
 		Renderer& operator=(Renderer const&) = delete;
 		/**
@@ -349,7 +365,7 @@ export namespace fyuu_engine {
 		 * @brief 返回已选择的后端。对移动后的空对象调用会抛出 std::logic_error。
 		 * \~
 		 */
-		[[nodiscard]] fyuu_rhi::Backend GetBackend() const;
+		[[nodiscard]] RenderBackend GetBackend() const;
 		/**
 		 * \~english
 		 * @brief Queries the adapter that owns this renderer's logical device.
@@ -357,7 +373,7 @@ export namespace fyuu_engine {
 		 * @brief 查询此渲染器的逻辑设备所属的适配器。
 		 * \~
 		 */
-		[[nodiscard]] fyuu_rhi::PhysicalDevice::Info GetDeviceInfo() const;
+		[[nodiscard]] PhysicalDeviceInfo GetDeviceInfo() const;
 		/**
 		 * \~english
 		 * @brief Creates a Renderer-owned output with a Boost.Scope-managed, process-unique ID.

@@ -67,9 +67,9 @@ namespace fyuu_engine {
 		if (!seen_attributes[0]) {
 			throw std::invalid_argument{"Material vertex inputs must include Position"};
 		}
-		if (descriptor.cull_mode != fyuu_rhi::pipeline::CullMode::None &&
-		    descriptor.cull_mode != fyuu_rhi::pipeline::CullMode::Front &&
-		    descriptor.cull_mode != fyuu_rhi::pipeline::CullMode::Back) {
+		if (descriptor.cull_mode != fyuu_engine::CullMode::None &&
+		    descriptor.cull_mode != fyuu_engine::CullMode::Front &&
+		    descriptor.cull_mode != fyuu_engine::CullMode::Back) {
 			throw std::invalid_argument{"Invalid material cull mode"};
 		}
 		for (std::size_t i = 0; i < descriptor.textures.size(); ++i) {
@@ -78,22 +78,22 @@ namespace fyuu_engine {
 				throw std::invalid_argument{"Mesh material space 1 is reserved for geometry"};
 			}
 			auto const& sampler = binding.sampler;
-			auto ValidAddress = [](fyuu_rhi::AddressMode value) {
-				return value == fyuu_rhi::AddressMode::Repeat ||
-				    value == fyuu_rhi::AddressMode::ClampToEdge ||
-				    value == fyuu_rhi::AddressMode::MirroredRepeat;
+			auto ValidAddress = [](fyuu_engine::AddressMode value) {
+				return value == fyuu_engine::AddressMode::Repeat ||
+				    value == fyuu_engine::AddressMode::ClampToEdge ||
+				    value == fyuu_engine::AddressMode::MirroredRepeat;
 			};
-			auto ValidFilter = [](fyuu_rhi::FilterMode value) {
-				return value == fyuu_rhi::FilterMode::Nearest ||
-				    value == fyuu_rhi::FilterMode::Linear;
+			auto ValidFilter = [](fyuu_engine::FilterMode value) {
+				return value == fyuu_engine::FilterMode::Nearest ||
+				    value == fyuu_engine::FilterMode::Linear;
 			};
 			if (!ValidAddress(sampler.address_mode_u) || !ValidAddress(sampler.address_mode_v) ||
 			    !ValidAddress(sampler.address_mode_w) || !ValidFilter(sampler.mag_filter) ||
 			    !ValidFilter(sampler.min_filter) ||
-			    (sampler.mipmap_filter != fyuu_rhi::MipmapFilterMode::Nearest &&
-			     sampler.mipmap_filter != fyuu_rhi::MipmapFilterMode::Linear) ||
+			    (sampler.mipmap_filter != fyuu_engine::MipmapFilterMode::Nearest &&
+			     sampler.mipmap_filter != fyuu_engine::MipmapFilterMode::Linear) ||
 			    sampler.max_anisotropy < 1 || sampler.max_anisotropy > 16 ||
-			    sampler.compare_function != fyuu_rhi::CompareFunction::Unknown ||
+			    sampler.compare_function != fyuu_engine::CompareFunction::Unknown ||
 			    !std::isfinite(sampler.min_lod) || !std::isfinite(sampler.max_lod) ||
 			    sampler.min_lod < 0 || sampler.max_lod < sampler.min_lod) {
 				throw std::invalid_argument{"Invalid color-texture sampler parameters"};
@@ -120,7 +120,7 @@ namespace fyuu_engine {
 		}
 	}
 	std::size_t TextureDescriptor::TexelSize() const {
-		using enum fyuu_rhi::ResourceFlagBits;
+		using enum fyuu_engine::ResourceFlagBits;
 		switch (format) {
 			case R8G8B8A8Unorm:
 			case R8G8B8A8Srgb:

@@ -44,25 +44,24 @@
 import std;
 #endif
 import fyuu_engine;
-import fyuu_rhi;
 import walking_simulator;
 
 namespace {
 
 	/** @brief Maps command-line backend names to RHI backends. */
-	constexpr frozen::map<std::string_view, fyuu_rhi::Backend, 6> s_backends{
-	    {"auto", fyuu_rhi::Backend::Unknown},
-	    {"vulkan", fyuu_rhi::Backend::Vulkan},
-	    {"opengl", fyuu_rhi::Backend::OpenGL},
-	    {"d3d12", fyuu_rhi::Backend::DirectX12},
-	    {"metal", fyuu_rhi::Backend::Metal},
-	    {"webgpu", fyuu_rhi::Backend::WebGPU}
+	constexpr frozen::map<std::string_view, fyuu_engine::RenderBackend, 6> s_backends{
+	    {"auto", fyuu_engine::RenderBackend::Unknown},
+	    {"vulkan", fyuu_engine::RenderBackend::Vulkan},
+	    {"opengl", fyuu_engine::RenderBackend::OpenGL},
+	    {"d3d12", fyuu_engine::RenderBackend::DirectX12},
+	    {"metal", fyuu_engine::RenderBackend::Metal},
+	    {"webgpu", fyuu_engine::RenderBackend::WebGPU}
 	};
 
 	/** @brief Options for the walking simulator executable. */
 	struct Options {
 		std::uint32_t seed = std::random_device{}();
-		fyuu_rhi::Backend backend = fyuu_rhi::Backend::Unknown;
+		fyuu_engine::RenderBackend backend = fyuu_engine::RenderBackend::Unknown;
 		std::uint64_t frame_limit = 0;
 		bool vsync = false;
 	};
@@ -113,9 +112,9 @@ namespace {
 			if (!surface) {
 				throw std::runtime_error{"SDL did not provide a Wayland surface"};
 			}
-			return fyuu_rhi::execution::WaylandPlatformHandle{
-			    static_cast<decltype(fyuu_rhi::execution::WaylandPlatformHandle::display)>(display),
-			    static_cast<decltype(fyuu_rhi::execution::WaylandPlatformHandle::surface)>(surface)
+			return fyuu_engine::WaylandPlatformHandle{
+			    static_cast<decltype(fyuu_engine::WaylandPlatformHandle::display)>(display),
+			    static_cast<decltype(fyuu_engine::WaylandPlatformHandle::surface)>(surface)
 			};
 		}
 		auto* display =
@@ -124,9 +123,9 @@ namespace {
 		if (!display || !handle) {
 			throw std::runtime_error{"SDL did not provide an X11 or Wayland window"};
 		}
-		return fyuu_rhi::execution::X11PlatformHandle{
-		    static_cast<decltype(fyuu_rhi::execution::X11PlatformHandle::display)>(display),
-		    static_cast<decltype(fyuu_rhi::execution::X11PlatformHandle::window)>(handle)
+		return fyuu_engine::X11PlatformHandle{
+		    static_cast<decltype(fyuu_engine::X11PlatformHandle::display)>(display),
+		    static_cast<decltype(fyuu_engine::X11PlatformHandle::window)>(handle)
 		};
 #else
 #error The walking simulator requires an SDL presentation target supported by RHI.

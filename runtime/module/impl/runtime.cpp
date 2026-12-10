@@ -583,7 +583,7 @@ namespace fyuu_engine {
 	}
 
 	Renderer Runtime::CreateRenderer(
-	    fyuu_rhi::Backend backend,
+	    RenderBackend backend,
 	    DeviceSelection selection,
 	    std::size_t geometry_cache_budget
 	) {

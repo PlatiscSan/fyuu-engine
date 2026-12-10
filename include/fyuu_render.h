@@ -119,6 +119,28 @@ typedef struct Fyuu_DeviceSelection {
 
 /**
  * \~english
+ * @brief Queries whether the engine build includes a rendering backend.
+ * @param backend Backend to query. FYUU_RENDER_BACKEND_DEFAULT tests for any included backend.
+ * @param output Receives the answer on success; unchanged on failure.
+ * @param error Optional caller-owned UTF-8 diagnostic buffer.
+ * @note This query requires no Runtime and creates no renderer or device. Driver and device support
+ * are determined by Fyuu_RendererCreate.
+ * \~chinese
+ * @brief 查询本引擎构建是否包含指定渲染后端。
+ * @param backend 要查询的后端。FYUU_RENDER_BACKEND_DEFAULT 检查是否包含任一后端。
+ * @param output 成功时接收结果，失败时保持原值。
+ * @param error 调用方拥有的可选 UTF-8 诊断缓冲区。
+ * @note 查询不需要 Runtime，不创建渲染器或设备。驱动和设备支持由 Fyuu_RendererCreate 检查。
+ * \~
+ */
+LIB_API Fyuu_Result LIB_CALL Fyuu_RenderBackendIsBuiltIn(
+    Fyuu_RenderBackend backend,
+    bool* output,
+    Fyuu_ErrorBuffer* error
+) NOEXCEPT;
+
+/**
+ * \~english
  * @brief Creates an independent renderer inside the active engine instance.
  * @param backend Requested backend, or FYUU_RENDER_BACKEND_DEFAULT.
  * @param selection Physical-device selection; must not be null and is borrowed only for this call.

@@ -148,12 +148,12 @@ namespace {
 		auto& binding = material.textures.emplace_back();
 		binding.texture.width = width;
 		binding.texture.height = height;
-		binding.texture.format = fyuu_rhi::ResourceFlagBits::R8G8B8A8Unorm;
-		binding.sampler.address_mode_u = fyuu_rhi::AddressMode::ClampToEdge;
-		binding.sampler.address_mode_v = fyuu_rhi::AddressMode::ClampToEdge;
-		binding.sampler.mag_filter = fyuu_rhi::FilterMode::Nearest;
-		binding.sampler.min_filter = fyuu_rhi::FilterMode::Nearest;
-		binding.sampler.mipmap_filter = fyuu_rhi::MipmapFilterMode::Nearest;
+		binding.texture.format = fyuu_engine::ResourceFlagBits::R8G8B8A8Unorm;
+		binding.sampler.address_mode_u = fyuu_engine::AddressMode::ClampToEdge;
+		binding.sampler.address_mode_v = fyuu_engine::AddressMode::ClampToEdge;
+		binding.sampler.mag_filter = fyuu_engine::FilterMode::Nearest;
+		binding.sampler.min_filter = fyuu_engine::FilterMode::Nearest;
+		binding.sampler.mipmap_filter = fyuu_engine::MipmapFilterMode::Nearest;
 		material.shader_source.assign(std::begin(s_display_shader), std::end(s_display_shader));
 		return material;
 	}

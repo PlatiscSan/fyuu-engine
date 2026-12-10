@@ -16,12 +16,20 @@ module;
 #endif
 export module fyuu_engine:materials;
 import :world_types;
+import :render_types;
 import fyuu_rhi;
 #if defined(__cpp_lib_modules)
 import std;
 #endif
 
 export namespace fyuu_engine {
+	using SamplerDescriptor = fyuu_rhi::SamplerDescriptor;
+	using AddressMode = fyuu_rhi::AddressMode;
+	using FilterMode = fyuu_rhi::FilterMode;
+	using MipmapFilterMode = fyuu_rhi::MipmapFilterMode;
+	using CompareFunction = fyuu_rhi::CompareFunction;
+	using CullMode = fyuu_rhi::pipeline::CullMode;
+
 	/**
 	 * \~english
 	 * @brief Owns tightly packed RGBA8, RGBA16F or RGBA32F mip levels by value.
@@ -32,7 +40,7 @@ export namespace fyuu_engine {
 	struct TextureDescriptor {
 		std::uint32_t width = 0;
 		std::uint32_t height = 0;
-		fyuu_rhi::ResourceFlagBits format = fyuu_rhi::ResourceFlagBits::R8G8B8A8Srgb;
+		ResourceFlagBits format = ResourceFlagBits::R8G8B8A8Srgb;
 		std::vector<std::byte> pixels; /**<
 		 * \~english
 		 * Consecutive mip payloads, largest first, without row or level padding.
@@ -105,15 +113,15 @@ export namespace fyuu_engine {
 		     * 在 texture_slot 声明一个组合纹理采样器，sampler_slot 不使用。
 		     * \~
 		     */
-		fyuu_rhi::SamplerDescriptor sampler{
-		    .address_mode_u = fyuu_rhi::AddressMode::Repeat,
-		    .address_mode_v = fyuu_rhi::AddressMode::Repeat,
-		    .address_mode_w = fyuu_rhi::AddressMode::Repeat,
-		    .mag_filter = fyuu_rhi::FilterMode::Linear,
-		    .min_filter = fyuu_rhi::FilterMode::Linear,
-		    .mipmap_filter = fyuu_rhi::MipmapFilterMode::Linear,
+		SamplerDescriptor sampler{
+		    .address_mode_u = AddressMode::Repeat,
+		    .address_mode_v = AddressMode::Repeat,
+		    .address_mode_w = AddressMode::Repeat,
+		    .mag_filter = FilterMode::Linear,
+		    .min_filter = FilterMode::Linear,
+		    .mipmap_filter = MipmapFilterMode::Linear,
 		    .max_anisotropy = 1,
-		    .compare_function = fyuu_rhi::CompareFunction::Unknown,
+		    .compare_function = CompareFunction::Unknown,
 		    .min_lod = 0,
 		    .max_lod = std::numeric_limits<float>::max()
 		};
@@ -188,7 +196,7 @@ export namespace fyuu_engine {
 		std::string fragment_entry = "fragment_main";
 		std::vector<GeometryAttribute> attributes{GeometryAttribute::Position};
 		std::vector<MaterialTextureBinding> textures;
-		fyuu_rhi::pipeline::CullMode cull_mode = fyuu_rhi::pipeline::CullMode::None;
+		CullMode cull_mode = CullMode::None;
 		/**
 		 * \~english
 		 * @brief Tests whether a shader definition is present.

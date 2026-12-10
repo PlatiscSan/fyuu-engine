@@ -93,6 +93,7 @@ StyleCopReport.xml
 *.pgc
 *.pgd
 *.rsp
+!/studio/generate-bindings.rsp
 *.sbr
 *.tlb
 *.tli

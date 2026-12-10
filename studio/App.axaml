@@ -1,17 +1,19 @@
-<Application
-	x:Class="FyuuStudio.StudioApplication"
-	xmlns="https://github.com/avaloniaui"
-	xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-	xmlns:vm="clr-namespace:FyuuStudio.ViewModels"
-	xmlns:views="clr-namespace:FyuuStudio.Views"
-	RequestedThemeVariant="Dark">
-	<Application.Styles>
-		<FluentTheme />
-		<StyleInclude Source="avares://FyuuStudio/Styles/StudioTheme.axaml" />
-	</Application.Styles>
-	<Application.DataTemplates>
-		<DataTemplate DataType="{x:Type vm:EditorViewModel}">
-			<views:EditorView />
-		</DataTemplate>
-	</Application.DataTemplates>
+<Application xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:dialogs="clr-namespace:DialogHostAvalonia;assembly=DialogHost.Avalonia"
+             x:Class="FyuuStudio.App">
+    <!-- @brief Layout presets are selected independently of the light and dark palettes. -->
+    <Application.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceInclude Source="avares://FyuuStudio/Themes/InterfaceStyles.axaml" />
+            </ResourceDictionary.MergedDictionaries>
+        </ResourceDictionary>
+    </Application.Resources>
+
+    <!-- @brief App-wide control styles and the shared modal surface. -->
+    <Application.Styles>
+        <StyleInclude Source="avares://FyuuStudio/Themes/StudioTheme.axaml" />
+        <dialogs:DialogHostStyles />
+    </Application.Styles>
 </Application>

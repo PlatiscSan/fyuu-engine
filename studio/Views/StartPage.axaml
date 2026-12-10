@@ -1,0 +1,114 @@
+<ContentPage xmlns="https://github.com/avaloniaui"
+			 xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+			 xmlns:vm="using:FyuuStudio.ViewModels"
+			 x:Class="FyuuStudio.Views.StartPage"
+			 x:DataType="vm:StartPageViewModel"
+			 Header="Start">
+	<ContentPage.Resources>
+		<StreamGeometry x:Key="WorldFileOutline">M 4,1 H 12 L 17,6 V 21 H 4 Z M 12,1 V 6 H 17 M 7,11 H 14 M 7,15 H 14</StreamGeometry>
+		<StreamGeometry x:Key="OpenWorldChevron">M 3,2 L 8,7 3,12</StreamGeometry>
+	</ContentPage.Resources>
+	<ContentPage.Styles>
+		<Style Selector="TextBlock.start-section-title">
+			<Setter Property="FontSize" Value="{DynamicResource StudioSectionTitleSize}" />
+			<Setter Property="FontWeight" Value="SemiBold" />
+		</Style>
+		<Style Selector="TextBlock.start-secondary">
+			<Setter Property="Foreground" Value="{DynamicResource SystemControlDescriptionTextForegroundBrush}" />
+		</Style>
+		<Style Selector="Path.world-icon">
+			<Setter Property="Height" Value="16" />
+			<Setter Property="Stretch" Value="Uniform" />
+			<Setter Property="HorizontalAlignment" Value="Center" />
+			<Setter Property="VerticalAlignment" Value="Center" />
+			<Setter Property="Stroke" Value="{DynamicResource NavigationBarForeground}" />
+			<Setter Property="StrokeThickness" Value="1.25" />
+		</Style>
+		<Style Selector="Button.recent-world">
+			<Setter Property="Background" Value="Transparent" />
+			<Setter Property="BorderBrush" Value="Transparent" />
+			<Setter Property="BorderThickness" Value="1" />
+			<Setter Property="HorizontalAlignment" Value="Stretch" />
+			<Setter Property="HorizontalContentAlignment" Value="Stretch" />
+		</Style>
+		<Style Selector="Button.recent-world:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+			<Setter Property="Background" Value="{DynamicResource NavigationBarBackground}" />
+			<Setter Property="BorderBrush" Value="{DynamicResource StudioOutlineBrush}" />
+		</Style>
+		<Style Selector="Button.recent-world:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
+			<Setter Property="BorderBrush" Value="{DynamicResource SystemControlBackgroundAccentBrush}" />
+		</Style>
+		<Style Selector="StackPanel#StartGuidePane">
+			<Setter Property="Grid.Column" Value="1" />
+		</Style>
+
+		<!-- @brief Moves the guide below the recent list at narrow window widths. -->
+		<ContainerQuery Name="start-layout" Query="max-width:620">
+			<Style Selector="StackPanel#StartRecentPane">
+				<Setter Property="Grid.ColumnSpan" Value="2" />
+			</Style>
+			<Style Selector="StackPanel#StartGuidePane">
+				<Setter Property="Grid.Column" Value="0" />
+				<Setter Property="Grid.ColumnSpan" Value="2" />
+				<Setter Property="Grid.Row" Value="1" />
+			</Style>
+		</ContainerQuery>
+	</ContentPage.Styles>
+
+	<ScrollViewer>
+		<Grid MaxWidth="880" Margin="28,46" Container.Name="start-layout" Container.Sizing="Width"
+			  RowDefinitions="Auto,Auto" ColumnDefinitions="5*,2*" ColumnSpacing="32" RowSpacing="24">
+			<!-- @brief The empty prompt and the recent list share one surface. -->
+			<StackPanel x:Name="StartRecentPane" Spacing="12">
+				<TextBlock Text="Recent worlds" Classes="start-section-title" />
+				<Border Classes="studio-panel">
+					<Panel>
+						<StackPanel IsVisible="{CompiledBinding !RecentWorlds.Count}" Margin="16,28" Spacing="7">
+							<Path Classes="world-icon" Data="{StaticResource WorldFileOutline}" Height="23" Margin="0,0,0,4" />
+							<TextBlock Text="No recent worlds" FontWeight="SemiBold" TextAlignment="Center" />
+							<TextBlock Text="World files you open or save will appear here." Classes="start-secondary"
+									   TextAlignment="Center" TextWrapping="Wrap" />
+						</StackPanel>
+						<ItemsControl x:Name="RecentWorldList" ItemsSource="{CompiledBinding RecentWorlds}">
+							<ItemsControl.ItemsPanel>
+								<ItemsPanelTemplate>
+									<StackPanel Spacing="2" />
+								</ItemsPanelTemplate>
+							</ItemsControl.ItemsPanel>
+							<ItemsControl.ItemTemplate>
+								<DataTemplate x:DataType="vm:RecentWorldEntry">
+									<Button Classes="recent-world" Command="{CompiledBinding OpenCommand}"
+											CommandParameter="{CompiledBinding Path}" ToolTip.Tip="{CompiledBinding Path}">
+										<Grid ColumnDefinitions="24,*,Auto" ColumnSpacing="12">
+											<Path Classes="world-icon" Data="{StaticResource WorldFileOutline}" />
+											<StackPanel Grid.Column="1" Spacing="3" VerticalAlignment="Center">
+												<TextBlock Text="{CompiledBinding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+												<TextBlock Text="{CompiledBinding Folder}" Classes="start-secondary" TextTrimming="CharacterEllipsis" />
+											</StackPanel>
+											<Path Grid.Column="2" Data="{StaticResource OpenWorldChevron}" Width="6" Height="11"
+												  Stretch="Uniform" VerticalAlignment="Center" Stroke="{DynamicResource NavigationBarForeground}"
+												  StrokeThickness="1.25" />
+										</Grid>
+									</Button>
+								</DataTemplate>
+							</ItemsControl.ItemTemplate>
+						</ItemsControl>
+					</Panel>
+				</Border>
+			</StackPanel>
+
+			<!-- @brief Guides users to the File menu commands for a new or existing world. -->
+			<StackPanel x:Name="StartGuidePane" Spacing="16">
+				<TextBlock Text="Get started" Classes="start-section-title" />
+				<StackPanel Spacing="5">
+					<TextBlock Text="Create an empty world" FontWeight="SemiBold" TextWrapping="Wrap" />
+					<TextBlock Text="File → New World" Classes="start-secondary" TextWrapping="Wrap" />
+				</StackPanel>
+				<StackPanel Spacing="5">
+					<TextBlock Text="Open a .fyworld file" FontWeight="SemiBold" TextWrapping="Wrap" />
+					<TextBlock Text="File → Open World…" Classes="start-secondary" TextWrapping="Wrap" />
+				</StackPanel>
+			</StackPanel>
+		</Grid>
+	</ScrollViewer>
+</ContentPage>

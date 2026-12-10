@@ -12,13 +12,12 @@
  * \~
  */
 export module fyuu_engine;
-export import fyuu_rhi;
-export import plastic;
 export import :configuration;
 export import :runtime;
 export import :host;
 export import :asset_package;
 export import :script_values;
+export import :render_types;
 export import :renderer;
 export import :world;
 export import :physics;

@@ -1,0 +1,68 @@
+<ContentPage xmlns="https://github.com/avaloniaui"
+			 xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+			 x:Class="FyuuStudio.Views.GraphicsPage"
+			 Header="Graphics">
+	<ContentPage.Styles>
+		<Style Selector="Label.graphics-field">
+			<Setter Property="FontWeight" Value="SemiBold" />
+			<Setter Property="Padding" Value="0" />
+			<Setter Property="VerticalAlignment" Value="Center" />
+		</Style>
+		<Style Selector="Border#GraphicsFormPanel">
+			<Setter Property="Grid.Column" Value="1" />
+		</Style>
+
+		<!-- @brief Places the form below its status summary in a narrow window. -->
+		<ContainerQuery Name="graphics-layout" Query="max-width:640">
+			<Style Selector="StackPanel#GraphicsSummary">
+				<Setter Property="Grid.ColumnSpan" Value="2" />
+			</Style>
+			<Style Selector="Border#GraphicsFormPanel">
+				<Setter Property="Grid.Row" Value="1" />
+				<Setter Property="Grid.Column" Value="0" />
+				<Setter Property="Grid.ColumnSpan" Value="2" />
+			</Style>
+		</ContainerQuery>
+	</ContentPage.Styles>
+
+	<ScrollViewer>
+		<Grid MaxWidth="880" Margin="28,46" Container.Name="graphics-layout" Container.Sizing="Width"
+			  RowDefinitions="Auto,Auto" ColumnDefinitions="2*,5*" RowSpacing="20" ColumnSpacing="32">
+			<!-- @brief Keeps the launch status visible even when the form is locked. -->
+			<StackPanel x:Name="GraphicsSummary" Spacing="8">
+				<TextBlock Text="Graphics at startup" FontSize="{DynamicResource StudioSectionTitleSize}"
+						   FontWeight="SemiBold" TextWrapping="Wrap" />
+				<TextBlock x:Name="StatusText" TextWrapping="Wrap"
+						   Foreground="{DynamicResource SystemControlDescriptionTextForegroundBrush}" />
+			</StackPanel>
+
+			<!-- @brief Aligns graphics options and policy-specific inputs on one form surface. -->
+			<Border x:Name="GraphicsFormPanel" Classes="studio-panel">
+				<Grid x:Name="GraphicsFields" Margin="6,4" RowDefinitions="Auto,Auto,Auto,Auto"
+					  ColumnDefinitions="Auto,*" ColumnSpacing="24">
+					<Label Content="Graphics API" Classes="graphics-field" Target="{Binding #BackendOption}" Margin="0,0,0,14" />
+					<ComboBox x:Name="BackendOption" Grid.Column="1" Margin="0,0,0,14" HorizontalAlignment="Stretch"
+							  SelectedValueBinding="{ReflectionBinding Value}" SelectionChanged="OnOptionChanged" />
+					<Label Grid.Row="1" Content="Device selection" Classes="graphics-field" Target="{Binding #DevicePolicyOption}" />
+					<ComboBox x:Name="DevicePolicyOption" Grid.Row="1" Grid.Column="1" HorizontalAlignment="Stretch"
+							  SelectedValueBinding="{ReflectionBinding Value}" SelectionChanged="OnOptionChanged" />
+
+					<!-- @brief The selected device policy determines which of these rows is shown. -->
+					<Label Grid.Row="2" Content="PCI vendor ID" Classes="graphics-field" Margin="0,14,0,0"
+						   Target="{Binding #VendorIdInput}" IsVisible="{Binding #VendorIdInput.IsVisible}" />
+					<TextBox x:Name="VendorIdInput" Grid.Row="2" Grid.Column="1" Margin="0,14,0,0"
+							 IsVisible="False" Watermark="e.g. 0x10DE" TextChanged="OnOptionChanged" />
+					<Label Grid.Row="3" Content="Required capabilities" Classes="graphics-field" VerticalAlignment="Top"
+						   Margin="0,17,0,0" Target="{Binding #MeshShaderOption}" IsVisible="{Binding #CapabilityFields.IsVisible}" />
+					<StackPanel x:Name="CapabilityFields" Grid.Row="3" Grid.Column="1" Margin="0,10,0,0"
+								IsVisible="False" Spacing="2">
+						<CheckBox x:Name="MeshShaderOption" Content="Mesh shader" Tag="mesh-shader" IsCheckedChanged="OnOptionChanged" />
+						<CheckBox Content="Task shader" Tag="task-shader" IsCheckedChanged="OnOptionChanged" />
+						<CheckBox Content="Ray tracing pipeline" Tag="ray-tracing-pipeline" IsCheckedChanged="OnOptionChanged" />
+						<CheckBox Content="Acceleration structure" Tag="acceleration-structure" IsCheckedChanged="OnOptionChanged" />
+					</StackPanel>
+				</Grid>
+			</Border>
+		</Grid>
+	</ScrollViewer>
+</ContentPage>

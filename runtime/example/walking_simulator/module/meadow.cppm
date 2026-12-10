@@ -18,7 +18,6 @@ export module walking_simulator:meadow;
 import std;
 #endif
 import fyuu_engine;
-import fyuu_rhi;
 import :terrain;
 
 namespace walking_simulator {
@@ -97,7 +96,7 @@ namespace walking_simulator {
 		std::optional<ChunkCoordinate> m_center;
 
 	public:
-		Meadow(fyuu_rhi::Backend backend, std::uint32_t seed);
+		Meadow(fyuu_engine::RenderBackend backend, std::uint32_t seed);
 		/** @brief Recycles outgoing slots and creates only the tiles entering the resident window. */
 		void Stream(
 		    fyuu_engine::World& world,

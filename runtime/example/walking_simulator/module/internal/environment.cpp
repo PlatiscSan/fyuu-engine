@@ -18,7 +18,6 @@ module walking_simulator:environment;
 import std;
 #endif
 import fyuu_engine;
-import fyuu_rhi;
 import :lighting;
 import :meadow;
 
@@ -124,7 +123,7 @@ namespace walking_simulator {
 		constexpr unsigned size = 64;
 		constexpr unsigned levels = 7;
 		fyuu_engine::TextureDescriptor
-		    atlas{size, size, fyuu_rhi::ResourceFlagBits::R8G8B8A8Unorm, {}, levels};
+		    atlas{size, size, fyuu_engine::ResourceFlagBits::R8G8B8A8Unorm, {}, levels};
 		atlas.pixels.reserve((size * size * 4 - 1) / 3 * 4);
 		for (unsigned y = 0; y < size; ++y) {
 			for (unsigned x = 0; x < size; ++x) {
@@ -186,8 +185,8 @@ namespace walking_simulator {
 		    GeometryAttribute::Color
 		};
 		fyuu_engine::MaterialTextureBinding leaves{.texture = std::move(atlas)};
-		leaves.sampler.address_mode_u = fyuu_rhi::AddressMode::ClampToEdge;
-		leaves.sampler.address_mode_v = fyuu_rhi::AddressMode::ClampToEdge;
+		leaves.sampler.address_mode_u = fyuu_engine::AddressMode::ClampToEdge;
+		leaves.sampler.address_mode_v = fyuu_engine::AddressMode::ClampToEdge;
 		material.textures.push_back(std::move(leaves));
 		material.shader_source = distant ? "#define LEAF_DISTANT true\n" : "#define LEAF_DISTANT false\n";
 		material.shader_source.append(std::begin(s_world_lighting_shader), std::end(s_world_lighting_shader));

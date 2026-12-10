@@ -9,7 +9,6 @@ module walking_simulator;
 import std;
 #endif
 import fyuu_engine;
-import fyuu_rhi;
 import :terrain;
 import :meadow;
 import :environment;
@@ -19,7 +18,7 @@ import :props;
 
 namespace walking_simulator {
 
-	Meadow::Meadow(fyuu_rhi::Backend backend, std::uint32_t seed) :
+	Meadow::Meadow(fyuu_engine::RenderBackend backend, std::uint32_t seed) :
 	    m_seed(seed), m_ground(CreateGroundMaterial()),
 	    m_grass(CreateGrassMaterial(SelectGrassMeshThreads(backend))),
 	    m_forest(CreateForestAssets(seed)) {

@@ -53,16 +53,16 @@ namespace {
 	constexpr std::uint32_t s_frames_in_flight = 2;
 	struct BackendOption {
 		std::string_view argument;
-		fyuu_rhi::Backend backend;
+		fyuu_engine::RenderBackend backend;
 		std::string_view label;
 	};
 	constexpr auto s_backends = std::to_array<BackendOption>(
-	    {{"auto", fyuu_rhi::Backend::Unknown, "Auto"},
-		 {"vulkan", fyuu_rhi::Backend::Vulkan, "Vulkan"},
-		 {"opengl", fyuu_rhi::Backend::OpenGL, "OpenGL"},
-		 {"d3d12", fyuu_rhi::Backend::DirectX12, "Direct3D 12"},
-		 {"metal", fyuu_rhi::Backend::Metal, "Metal"},
-		 {"webgpu", fyuu_rhi::Backend::WebGPU, "WebGPU"}}
+	    {{"auto", fyuu_engine::RenderBackend::Unknown, "Auto"},
+		 {"vulkan", fyuu_engine::RenderBackend::Vulkan, "Vulkan"},
+		 {"opengl", fyuu_engine::RenderBackend::OpenGL, "OpenGL"},
+		 {"d3d12", fyuu_engine::RenderBackend::DirectX12, "Direct3D 12"},
+		 {"metal", fyuu_engine::RenderBackend::Metal, "Metal"},
+		 {"webgpu", fyuu_engine::RenderBackend::WebGPU, "WebGPU"}}
 	);
 
 #if defined(__APPLE__)
@@ -234,7 +234,7 @@ int main(int argc, char** argv) try {
 	std::filesystem::path config_path(s_default_config_name);
 	std::uint64_t frame_limit = 0u;
 	bool mute = false;
-	auto backend = fyuu_rhi::Backend::Unknown;
+	auto backend = fyuu_engine::RenderBackend::Unknown;
 	cli.add_option_function<std::string>(
 	       "rom",
 	       [&rom_path](std::string_view utf8_path) {

@@ -1,0 +1,123 @@
+<ContentPage xmlns="https://github.com/avaloniaui"
+			 xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+			 xmlns:styling="using:Avalonia.Styling"
+			 xmlns:themes="using:FyuuStudio.Themes"
+			 x:Class="FyuuStudio.Views.ThemesPage"
+			 Header="Themes">
+	<!-- @brief Shows the canvas, surfaces, outline and accent of each color palette. -->
+	<ContentPage.Resources>
+		<DataTemplate x:Key="ThemePreview">
+			<Grid x:Name="WorkbenchPreview" Background="{ReflectionBinding Canvas}" ClipToBounds="True"
+				  ColumnDefinitions="2*,5*" RowDefinitions="23,1,84">
+				<Grid Grid.ColumnSpan="2" Background="{ReflectionBinding Surface}">
+					<Rectangle Width="20" Height="4" RadiusX="2" RadiusY="2" Margin="9,0"
+							   HorizontalAlignment="Left" Fill="{ReflectionBinding Outline}" />
+					<Rectangle Width="24" Height="7" RadiusX="2" RadiusY="2" Margin="9,0"
+							   HorizontalAlignment="Right" Fill="{ReflectionBinding Accent}" />
+				</Grid>
+				<Rectangle Grid.Row="1" Grid.ColumnSpan="2" Fill="{ReflectionBinding Outline}" />
+				<StackPanel Grid.Row="2" Background="{ReflectionBinding Surface}" Spacing="5" Margin="0,0,1,0">
+					<Rectangle Height="7" RadiusX="2" RadiusY="2" Margin="8,10,8,0" Fill="{ReflectionBinding Accent}" />
+					<Rectangle Height="4" RadiusX="2" RadiusY="2" Margin="8,0" Fill="{ReflectionBinding Outline}" />
+				</StackPanel>
+				<StackPanel Grid.Row="2" Grid.Column="1" Margin="10" Spacing="6">
+					<Rectangle Height="36" Fill="{ReflectionBinding Surface}" />
+					<Rectangle Height="4" Width="32" RadiusX="2" RadiusY="2"
+							   HorizontalAlignment="Left" Fill="{ReflectionBinding Outline}" />
+				</StackPanel>
+			</Grid>
+		</DataTemplate>
+	</ContentPage.Resources>
+
+	<ContentPage.Styles>
+		<Style Selector="TextBlock.section-title">
+			<Setter Property="FontSize" Value="{DynamicResource StudioSectionTitleSize}" />
+			<Setter Property="FontWeight" Value="SemiBold" />
+		</Style>
+		<Style Selector="TextBlock.style-description">
+			<Setter Property="Margin" Value="22,0,0,0" />
+			<Setter Property="Foreground" Value="{DynamicResource SystemControlDescriptionTextForegroundBrush}" />
+			<Setter Property="TextWrapping" Value="Wrap" />
+		</Style>
+		<Style Selector="StackPanel#InterfacePane">
+			<Setter Property="Grid.Column" Value="1" />
+		</Style>
+		<!-- @brief Stacks the two settings panes when the page is narrow. -->
+		<ContainerQuery Name="themes-layout" Query="max-width:740">
+			<Style Selector="StackPanel#ColorPane">
+				<Setter Property="Grid.ColumnSpan" Value="2" />
+			</Style>
+			<Style Selector="StackPanel#InterfacePane">
+				<Setter Property="Grid.Column" Value="0" />
+				<Setter Property="Grid.ColumnSpan" Value="2" />
+				<Setter Property="Grid.Row" Value="1" />
+			</Style>
+		</ContainerQuery>
+	</ContentPage.Styles>
+
+	<ScrollViewer>
+		<Grid MaxWidth="900" Margin="28,32" Container.Name="themes-layout" Container.Sizing="Width"
+			  ColumnDefinitions="*,*" RowDefinitions="Auto,Auto" ColumnSpacing="32" RowSpacing="24">
+			<!-- @brief Color choices update the application's theme variant. -->
+			<StackPanel x:Name="ColorPane" Spacing="{DynamicResource StudioThemePageSpacing}">
+				<TextBlock Text="Color theme" Classes="section-title" />
+				<Grid ColumnDefinitions="*,*" ColumnSpacing="12">
+					<StackPanel Spacing="7">
+						<RadioButton x:Name="LightTheme" Content="Light" GroupName="StudioTheme"
+									 Tag="{x:Static styling:ThemeVariant.Light}" IsCheckedChanged="SelectTheme" />
+						<ContentControl x:Name="LightPreview" ContentTemplate="{StaticResource ThemePreview}" />
+					</StackPanel>
+					<StackPanel Grid.Column="1" Spacing="7">
+						<RadioButton x:Name="DarkTheme" Content="Dark" GroupName="StudioTheme"
+									 Tag="{x:Static styling:ThemeVariant.Dark}" IsCheckedChanged="SelectTheme" />
+						<ContentControl x:Name="DarkPreview" ContentTemplate="{StaticResource ThemePreview}" />
+					</StackPanel>
+				</Grid>
+				<RadioButton x:Name="SystemTheme" Content="Follow system" GroupName="StudioTheme"
+							 Tag="{x:Static styling:ThemeVariant.Default}" IsCheckedChanged="SelectTheme" />
+			</StackPanel>
+
+			<StackPanel x:Name="InterfacePane" Spacing="{DynamicResource StudioThemePageSpacing}">
+				<!-- @brief Interface styles change control layout independently of color. -->
+				<TextBlock Text="Interface style" Classes="section-title" />
+				<Grid ColumnDefinitions="*,*" ColumnSpacing="12">
+					<StackPanel Spacing="4">
+						<RadioButton x:Name="RoundedStyle" Content="Rounded" GroupName="StudioInterfaceStyle"
+									 Tag="{x:Static themes:InterfaceStyle.Rounded}" IsCheckedChanged="SelectStyle" />
+						<TextBlock Text="Softer corners and more space" Classes="style-description" />
+					</StackPanel>
+					<StackPanel Grid.Column="1" Spacing="4">
+						<RadioButton x:Name="CompactStyle" Content="Compact" GroupName="StudioInterfaceStyle"
+									 Tag="{x:Static themes:InterfaceStyle.Compact}" IsCheckedChanged="SelectStyle" />
+						<TextBlock Text="Sharper corners and tighter spacing" Classes="style-description" />
+					</StackPanel>
+				</Grid>
+
+				<!-- @brief This surface also shows the active panel depth and control spacing. -->
+				<TextBlock Text="Layout and motion" Classes="section-title" />
+				<Border x:Name="LayoutOptionsPanel" Classes="studio-panel">
+					<Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto,Auto,Auto" RowSpacing="10" ColumnSpacing="16">
+						<Label Content="Text size" Target="{Binding #TextSizeOption}" VerticalAlignment="Center" />
+						<ComboBox x:Name="TextSizeOption" Grid.Column="1" HorizontalAlignment="Stretch" SelectionChanged="ApplyOptions">
+							<ComboBoxItem Content="Small" Tag="{x:Static themes:InterfaceTextSize.Small}" />
+							<ComboBoxItem Content="Standard" Tag="{x:Static themes:InterfaceTextSize.Standard}" />
+							<ComboBoxItem Content="Large" Tag="{x:Static themes:InterfaceTextSize.Large}" />
+						</ComboBox>
+						<Label Grid.Row="1" Content="Control spacing" Target="{Binding #DensityOption}" VerticalAlignment="Center" />
+						<ComboBox x:Name="DensityOption" Grid.Row="1" Grid.Column="1" HorizontalAlignment="Stretch" SelectionChanged="ApplyOptions">
+							<ComboBoxItem Content="Follow style" Tag="{x:Static themes:InterfaceDensity.StyleDefault}" />
+							<ComboBoxItem Content="Comfortable" Tag="{x:Static themes:InterfaceDensity.Comfortable}" />
+							<ComboBoxItem Content="Dense" Tag="{x:Static themes:InterfaceDensity.Dense}" />
+						</ComboBox>
+						<Label Grid.Row="2" Content="Panel depth" Target="{Binding #LayeredSurfacesOption}" VerticalAlignment="Center" />
+						<ToggleSwitch x:Name="LayeredSurfacesOption" Grid.Row="2" Grid.Column="1"
+									  OffContent="Flat" OnContent="Layered" IsCheckedChanged="ApplyOptions" />
+						<Label Grid.Row="3" Content="Animate page changes" Target="{Binding #AnimateNavigationOption}" VerticalAlignment="Center" />
+						<ToggleSwitch x:Name="AnimateNavigationOption" Grid.Row="3" Grid.Column="1" IsCheckedChanged="ApplyOptions" />
+					</Grid>
+				</Border>
+				<Button x:Name="ResetAppearanceButton" Content="Restore defaults" Click="ResetAppearance" />
+			</StackPanel>
+		</Grid>
+	</ScrollViewer>
+</ContentPage>

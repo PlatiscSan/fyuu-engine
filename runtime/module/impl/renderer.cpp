@@ -31,6 +31,14 @@ import :render_cache;
 import fyuu_rhi;
 
 namespace fyuu_engine {
+	bool IsRenderBackendBuiltIn(RenderBackend backend) noexcept {
+		auto const built_in = fyuu_rhi::EnumerateBackends();
+		if (backend == fyuu_rhi::Backend::Unknown) {
+			return !built_in.empty();
+		}
+		return std::ranges::contains(built_in, backend);
+	}
+
 	/** @brief Owns stable slots; page links never change after publication.
 	 * @note Only the thread that changes a slot to Claimed may access its scheduler.
 	 * Pages remain live during every borrow/return, eliminating node reclamation and ABA hazards.
@@ -49,7 +57,7 @@ namespace fyuu_engine {
 	};
 
 	Renderer::Renderer(
-	    fyuu_rhi::Backend backend,
+	    RenderBackend backend,
 	    std::shared_ptr<rendering::GeometryCache> const& geometry
 	) : m_backend{backend}, m_geometry{geometry} {
 	}
@@ -114,14 +122,14 @@ namespace fyuu_engine {
 		}
 	}
 
-	fyuu_rhi::Backend Renderer::GetBackend() const {
+	RenderBackend Renderer::GetBackend() const {
 		if (!m_geometry) {
 			throw std::logic_error{"Renderer is empty after ownership transfer"};
 		}
 		return m_backend;
 	}
 
-	fyuu_rhi::PhysicalDevice::Info Renderer::GetDeviceInfo() const {
+	PhysicalDeviceInfo Renderer::GetDeviceInfo() const {
 		if (!m_geometry) {
 			throw std::logic_error{"Renderer is empty after ownership transfer"};
 		}

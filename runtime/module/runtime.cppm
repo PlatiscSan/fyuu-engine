@@ -18,6 +18,7 @@ export module fyuu_engine:runtime;
 import :configuration;
 import :animation_types;
 import :environment;
+import :render_types;
 import :renderer;
 import plastic;
 #if defined(__cpp_lib_modules)
@@ -108,7 +109,7 @@ export namespace fyuu_engine {
 		/**
 		 * \~english
 		 * @brief Creates a renderer with an independent graphics device.
-		 * @param backend RHI backend, or fyuu_rhi::Backend::Unknown to select the first available backend.
+		 * @param backend Graphics backend, or RenderBackend::Unknown to select the first available backend.
 		 * @param selection Policy or requirements for choosing the physical device.
 		 * @param geometry_cache_budget GPU geometry cache budget in bytes.
 		 * @return The new Renderer, owned by the caller.
@@ -116,7 +117,7 @@ export namespace fyuu_engine {
 		 * @throws std::runtime_error If no rendering backend is available.
 		 * \~chinese
 		 * @brief 创建拥有独立图形设备的渲染器。
-		 * @param backend RHI 后端。使用 fyuu_rhi::Backend::Unknown 时选择第一个可用后端。
+		 * @param backend 图形后端。使用 RenderBackend::Unknown 时选择第一个可用后端。
 		 * @param selection 选择物理设备的策略或要求。
 		 * @param geometry_cache_budget GPU 几何缓存预算，以字节为单位。
 		 * @return 归调用方持有的新 Renderer。
@@ -125,7 +126,7 @@ export namespace fyuu_engine {
 		 * \~
 		 */
 		[[nodiscard]] Renderer CreateRenderer(
-		    fyuu_rhi::Backend backend = fyuu_rhi::Backend::Unknown,
+		    RenderBackend backend = RenderBackend::Unknown,
 		    DeviceSelection selection = {},
 		    std::size_t geometry_cache_budget = 256u * 1024u * 1024u
 		);

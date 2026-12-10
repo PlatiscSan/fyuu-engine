@@ -1,0 +1,75 @@
+<Styles xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Styles.Resources>
+        <ResourceDictionary>
+            <!-- @brief Workbench and navigation colors for the two appearance variants. -->
+            <ResourceDictionary.ThemeDictionaries>
+                <ResourceDictionary x:Key="Light">
+                    <SolidColorBrush x:Key="StudioCanvasBrush">#F3F6FB</SolidColorBrush>
+                    <SolidColorBrush x:Key="StudioSurfaceBrush">#FFFFFF</SolidColorBrush>
+                    <SolidColorBrush x:Key="StudioOutlineBrush">#D6DFEC</SolidColorBrush>
+                    <SolidColorBrush x:Key="NavigationBarBackground">#E8EEF7</SolidColorBrush>
+                    <SolidColorBrush x:Key="NavigationBarForeground">#36537C</SolidColorBrush>
+                </ResourceDictionary>
+                <ResourceDictionary x:Key="Dark">
+                    <SolidColorBrush x:Key="StudioCanvasBrush">#111927</SolidColorBrush>
+                    <SolidColorBrush x:Key="StudioSurfaceBrush">#1B2639</SolidColorBrush>
+                    <SolidColorBrush x:Key="StudioOutlineBrush">#35445E</SolidColorBrush>
+                    <SolidColorBrush x:Key="NavigationBarBackground">#202C43</SolidColorBrush>
+                    <SolidColorBrush x:Key="NavigationBarForeground">#C2D0E9</SolidColorBrush>
+                </ResourceDictionary>
+            </ResourceDictionary.ThemeDictionaries>
+        </ResourceDictionary>
+    </Styles.Resources>
+
+    <!-- @brief Sets the matching palette for Avalonia's standard controls. -->
+    <FluentTheme>
+        <FluentTheme.Palettes>
+            <ColorPaletteResources x:Key="Light" Accent="#365DCE" RegionColor="#F3F6FB" BaseHigh="#1A2842" />
+            <ColorPaletteResources x:Key="Dark" Accent="#9AB4FF" RegionColor="#111927" BaseHigh="#ECF1FC" />
+        </FluentTheme.Palettes>
+    </FluentTheme>
+
+    <!-- @brief Shared surfaces and menu chrome used by the application shell. -->
+    <Style Selector="Window">
+        <Setter Property="Background" Value="{DynamicResource StudioCanvasBrush}" />
+        <Setter Property="FontSize" Value="{DynamicResource ControlContentThemeFontSize}" />
+    </Style>
+    <Style Selector=":is(ContentPage)">
+        <Setter Property="Background" Value="{DynamicResource StudioCanvasBrush}" />
+    </Style>
+    <Style Selector="NavigationPage /template/ Path#PART_BackButtonDefaultIcon">
+        <Setter Property="MaxWidth" Value="16" />
+        <Setter Property="MaxHeight" Value="16" />
+    </Style>
+    <Style Selector="NavigationPage /template/ Border#PART_NavigationBar">
+        <Setter Property="BoxShadow" Value="{DynamicResource StudioNavigationRule}" />
+    </Style>
+    <Style Selector="Menu">
+        <Setter Property="Background" Value="{DynamicResource StudioSurfaceBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource StudioOutlineBrush}" />
+        <Setter Property="BorderThickness" Value="0,0,0,1" />
+        <Setter Property="Padding" Value="{DynamicResource StudioMenuPadding}" />
+    </Style>
+    <Style Selector="MenuItem">
+        <Setter Property="FontSize" Value="{DynamicResource ControlContentThemeFontSize}" />
+        <Setter Property="CornerRadius" Value="{DynamicResource ControlCornerRadius}" />
+    </Style>
+
+    <!-- @brief Shared appearance of settings panels and modal content. -->
+    <Style Selector="Border.studio-panel">
+        <Setter Property="Background" Value="{DynamicResource StudioSurfaceBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource StudioOutlineBrush}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="{DynamicResource OverlayCornerRadius}" />
+        <Setter Property="BoxShadow" Value="{DynamicResource StudioPanelShadow}" />
+        <Setter Property="Padding" Value="{DynamicResource StudioCardPadding}" />
+    </Style>
+    <Style Selector="StackPanel.studio-dialog-body">
+        <Setter Property="Margin" Value="{DynamicResource StudioDialogPadding}" />
+    </Style>
+    <Style Selector="TextBlock.studio-dialog-title">
+        <Setter Property="FontSize" Value="{DynamicResource StudioDialogTitleSize}" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+</Styles>

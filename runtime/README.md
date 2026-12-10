@@ -24,7 +24,7 @@ Link the application target to `FyuuEngine` and compile it and the standard libr
 import fyuu_engine;
 
 fyuu_engine::Runtime runtime({.application_name = "MyApp"});
-auto renderer = runtime.CreateRenderer();
+auto renderer = runtime.CreateRenderer(fyuu_engine::RenderBackend::Unknown);
 auto world = runtime.CreateWorld();
 auto camera = world.PlaceCamera({.projection = fyuu_engine::PerspectiveProjection{}});
 camera.Activate();

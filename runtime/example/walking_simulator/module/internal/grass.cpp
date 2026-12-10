@@ -64,7 +64,7 @@ namespace walking_simulator {
 		return material;
 	}
 	/** @brief Selects the mesh path only on devices supporting every requirement of the blade shader. */
-	std::uint32_t SelectGrassMeshThreads(fyuu_rhi::Backend backend) {
+	std::uint32_t SelectGrassMeshThreads(fyuu_engine::RenderBackend backend) {
 		fyuu_rhi::Instance instance(backend, {.application_name = "Walking Simulator"});
 		auto devices = instance.EnumeratePhysicalDevices();
 		auto const limits = devices.BestPerformance().GetMeshShaderLimits();
@@ -82,7 +82,7 @@ namespace walking_simulator {
 		fyuu_engine::TextureDescriptor texture{
 		    columns,
 		    rows,
-		    fyuu_rhi::ResourceFlagBits::R8G8B8A8Unorm,
+		    fyuu_engine::ResourceFlagBits::R8G8B8A8Unorm,
 		    std::vector<std::byte>(columns * rows * sizeof(float))
 		};
 		auto Pack = [&](std::size_t index, float value) {
@@ -158,8 +158,8 @@ namespace walking_simulator {
 	) {
 		auto material = base_material;
 		fyuu_engine::MaterialTextureBinding binding{.texture = GrassHeights(heights, chunk)};
-		binding.sampler.address_mode_u = fyuu_rhi::AddressMode::ClampToEdge;
-		binding.sampler.address_mode_v = fyuu_rhi::AddressMode::ClampToEdge;
+		binding.sampler.address_mode_u = fyuu_engine::AddressMode::ClampToEdge;
+		binding.sampler.address_mode_v = fyuu_engine::AddressMode::ClampToEdge;
 		material.textures.push_back(std::move(binding));
 		auto const geometry = GrassGeometry(
 		    std::holds_alternative<fyuu_engine::MaterialMeshStage>(material.geometry_stage)

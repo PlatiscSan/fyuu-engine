@@ -36,7 +36,6 @@
 import std;
 #endif
 import fyuu_engine;
-import fyuu_rhi;
 /** @brief The C ABI handle directly owns one native engine instance. */
 typedef struct Fyuu_Runtime {
 	fyuu_engine::Runtime value;
@@ -454,25 +453,25 @@ namespace {
 		return {value.str ? value.str : "", value.len};
 	}
 	/** @brief Converts supported C texture wrapping values without depending on enum layouts. */
-	fyuu_rhi::AddressMode Address(Fyuu_AddressMode value) {
+	fyuu_engine::AddressMode Address(Fyuu_AddressMode value) {
 		switch (value) {
 			case FYUU_ADDRESS_REPEAT:
-				return fyuu_rhi::AddressMode::Repeat;
+				return fyuu_engine::AddressMode::Repeat;
 			case FYUU_ADDRESS_CLAMP_TO_EDGE:
-				return fyuu_rhi::AddressMode::ClampToEdge;
+				return fyuu_engine::AddressMode::ClampToEdge;
 			case FYUU_ADDRESS_MIRRORED_REPEAT:
-				return fyuu_rhi::AddressMode::MirroredRepeat;
+				return fyuu_engine::AddressMode::MirroredRepeat;
 			default:
 				throw std::invalid_argument{"Invalid texture address mode"};
 		}
 	}
 	/** @brief Converts supported filtering values without depending on enum layouts. */
-	fyuu_rhi::FilterMode Filter(Fyuu_FilterMode value) {
+	fyuu_engine::FilterMode Filter(Fyuu_FilterMode value) {
 		switch (value) {
 			case FYUU_FILTER_LINEAR:
-				return fyuu_rhi::FilterMode::Linear;
+				return fyuu_engine::FilterMode::Linear;
 			case FYUU_FILTER_NEAREST:
-				return fyuu_rhi::FilterMode::Nearest;
+				return fyuu_engine::FilterMode::Nearest;
 			default:
 				throw std::invalid_argument{"Invalid texture filter"};
 		}
@@ -631,19 +630,19 @@ namespace {
 		if (!image || (!image->pixels && image->pixel_size)) {
 			throw std::invalid_argument{"Texture descriptor and pixels are required"};
 		}
-		fyuu_rhi::ResourceFlagBits format;
+		fyuu_engine::ResourceFlagBits format;
 		switch (image->format) {
 			case FYUU_TEXTURE_RGBA8_UNORM:
-				format = fyuu_rhi::ResourceFlagBits::R8G8B8A8Unorm;
+				format = fyuu_engine::ResourceFlagBits::R8G8B8A8Unorm;
 				break;
 			case FYUU_TEXTURE_RGBA8_SRGB:
-				format = fyuu_rhi::ResourceFlagBits::R8G8B8A8Srgb;
+				format = fyuu_engine::ResourceFlagBits::R8G8B8A8Srgb;
 				break;
 			case FYUU_TEXTURE_RGBA16_FLOAT:
-				format = fyuu_rhi::ResourceFlagBits::R16G16B16A16Float;
+				format = fyuu_engine::ResourceFlagBits::R16G16B16A16Float;
 				break;
 			case FYUU_TEXTURE_RGBA32_FLOAT:
-				format = fyuu_rhi::ResourceFlagBits::R32G32B32A32Float;
+				format = fyuu_engine::ResourceFlagBits::R32G32B32A32Float;
 				break;
 			default:
 				throw std::invalid_argument{"Unsupported texture format"};
@@ -663,16 +662,16 @@ namespace {
 	Fyuu_TextureDescriptor BorrowTexture(fyuu_engine::TextureDescriptor const& image) {
 		Fyuu_TextureFormat format;
 		switch (image.format) {
-			case fyuu_rhi::ResourceFlagBits::R8G8B8A8Unorm:
+			case fyuu_engine::ResourceFlagBits::R8G8B8A8Unorm:
 				format = FYUU_TEXTURE_RGBA8_UNORM;
 				break;
-			case fyuu_rhi::ResourceFlagBits::R8G8B8A8Srgb:
+			case fyuu_engine::ResourceFlagBits::R8G8B8A8Srgb:
 				format = FYUU_TEXTURE_RGBA8_SRGB;
 				break;
-			case fyuu_rhi::ResourceFlagBits::R16G16B16A16Float:
+			case fyuu_engine::ResourceFlagBits::R16G16B16A16Float:
 				format = FYUU_TEXTURE_RGBA16_FLOAT;
 				break;
-			case fyuu_rhi::ResourceFlagBits::R32G32B32A32Float:
+			case fyuu_engine::ResourceFlagBits::R32G32B32A32Float:
 				format = FYUU_TEXTURE_RGBA32_FLOAT;
 				break;
 			default:
@@ -1075,22 +1074,22 @@ LIB_API Fyuu_Result LIB_CALL Fyuu_MaterialCreate(
 		}
 		switch (descriptor->cull_mode) {
 			case FYUU_CULL_NONE:
-				material.cull_mode = fyuu_rhi::pipeline::CullMode::None;
+				material.cull_mode = fyuu_engine::CullMode::None;
 				break;
 			case FYUU_CULL_FRONT:
-				material.cull_mode = fyuu_rhi::pipeline::CullMode::Front;
+				material.cull_mode = fyuu_engine::CullMode::Front;
 				break;
 			case FYUU_CULL_BACK:
-				material.cull_mode = fyuu_rhi::pipeline::CullMode::Back;
+				material.cull_mode = fyuu_engine::CullMode::Back;
 				break;
 			default:
 				throw std::invalid_argument{"Invalid material cull mode"};
 		}
 		for (auto const& binding : std::span{descriptor->textures, descriptor->texture_count}) {
 			auto const& sampling = binding.sampler;
-			auto mip = Filter(sampling.mipmap_filter) == fyuu_rhi::FilterMode::Nearest ?
-			    fyuu_rhi::MipmapFilterMode::Nearest :
-			    fyuu_rhi::MipmapFilterMode::Linear;
+			auto mip = Filter(sampling.mipmap_filter) == fyuu_engine::FilterMode::Nearest ?
+			    fyuu_engine::MipmapFilterMode::Nearest :
+			    fyuu_engine::MipmapFilterMode::Linear;
 			material.textures.push_back(
 			    {*Native(binding.texture),
 				 binding.space,
@@ -1105,7 +1104,7 @@ LIB_API Fyuu_Result LIB_CALL Fyuu_MaterialCreate(
 				  Filter(sampling.min_filter),
 				  mip,
 				  sampling.max_anisotropy,
-				  fyuu_rhi::CompareFunction::Unknown,
+				  fyuu_engine::CompareFunction::Unknown,
 				  sampling.min_lod,
 				  sampling.max_lod}}
 			);
@@ -1717,12 +1716,12 @@ typedef struct Fyuu_Renderer {
 namespace {
 	/** @brief Maps C backend selections explicitly to native C++ values. */
 	constexpr std::array BackendMappings{
-	    std::pair{FYUU_RENDER_BACKEND_DEFAULT, fyuu_rhi::Backend::Unknown},
-	    std::pair{FYUU_RENDER_BACKEND_D3D12, fyuu_rhi::Backend::DirectX12},
-	    std::pair{FYUU_RENDER_BACKEND_VULKAN, fyuu_rhi::Backend::Vulkan},
-	    std::pair{FYUU_RENDER_BACKEND_OPENGL, fyuu_rhi::Backend::OpenGL},
-	    std::pair{FYUU_RENDER_BACKEND_WEBGPU, fyuu_rhi::Backend::WebGPU},
-	    std::pair{FYUU_RENDER_BACKEND_METAL, fyuu_rhi::Backend::Metal}
+	    std::pair{FYUU_RENDER_BACKEND_DEFAULT, fyuu_engine::RenderBackend::Unknown},
+	    std::pair{FYUU_RENDER_BACKEND_D3D12, fyuu_engine::RenderBackend::DirectX12},
+	    std::pair{FYUU_RENDER_BACKEND_VULKAN, fyuu_engine::RenderBackend::Vulkan},
+	    std::pair{FYUU_RENDER_BACKEND_OPENGL, fyuu_engine::RenderBackend::OpenGL},
+	    std::pair{FYUU_RENDER_BACKEND_WEBGPU, fyuu_engine::RenderBackend::WebGPU},
+	    std::pair{FYUU_RENDER_BACKEND_METAL, fyuu_engine::RenderBackend::Metal}
 	};
 	/** @brief Converts the C selection tag and its active union member to the C++ variant. */
 	fyuu_engine::DeviceSelection DeviceSelectionFromC(Fyuu_DeviceSelection const& selection) {
@@ -1738,7 +1737,7 @@ namespace {
 			case FYUU_DEVICE_SELECTION_PREFER_VENDOR:
 				return fyuu_engine::VendorPreference{selection.vendor_id};
 			case FYUU_DEVICE_SELECTION_REQUIRE_CAPABILITIES: {
-				fyuu_rhi::PhysicalDevice::Capabilities required;
+				fyuu_engine::PhysicalDeviceCapabilities required;
 				required.mesh_shader = selection.required.mesh_shader;
 				required.task_shader = selection.required.task_shader;
 				required.ray_tracing_pipeline = selection.required.ray_tracing_pipeline;
@@ -1842,10 +1841,10 @@ LIB_API Fyuu_Result LIB_CALL Fyuu_RendererCreateOutput(
 		native.height = descriptor->height;
 		switch (descriptor->color_format) {
 			case FYUU_TEXTURE_RGBA8_UNORM:
-				native.color_format = fyuu_rhi::ResourceFlagBits::R8G8B8A8Unorm;
+				native.color_format = fyuu_engine::ResourceFlagBits::R8G8B8A8Unorm;
 				break;
 			case FYUU_TEXTURE_RGBA8_SRGB:
-				native.color_format = fyuu_rhi::ResourceFlagBits::R8G8B8A8Srgb;
+				native.color_format = fyuu_engine::ResourceFlagBits::R8G8B8A8Srgb;
 				break;
 			default:
 				throw std::invalid_argument{"Render output requires an RGBA8 format"};

@@ -2,13 +2,22 @@
 
 [English](README.md) · [API 参考](https://platiscsan.github.io/fyuu-engine/)
 
-FyuuEngine 是 C++23 图形与仿真引擎。应用可以创建场景、渲染相机视图，并运行刚体仿真和骨骼动画。用 FyuuStudio 制作的场景可以保存为 `.fyworld`，再载入应用。
+FyuuEngine 是 C++23 图形与仿真引擎。应用可以创建场景、渲染相机视图，并运行刚体仿真和骨骼动画。
 
 ## 组件
 
 - 把场景、渲染、仿真和资源包接入应用。[FyuuRuntime](runtime/README.zh-CN.md)
-- 编辑场景、雕刻地形和制作动画。[FyuuStudio](studio/README.md)
+- 在桌面应用中创建、打开和保存 `.fyworld` 文件。[FyuuStudio](studio)
 - 编写 Slang 着色器并通过命令图提交 GPU 工作。[FyuuRHI](lib/fyuu_rhi/README.zh-CN.md)
+
+## 重新生成 C# 绑定
+
+使用 .NET 11 SDK，在 x64 开发者 PowerShell 中进入仓库根目录并运行以下命令。
+
+```powershell
+dotnet tool restore
+dotnet tool run ClangSharpPInvokeGenerator "@studio/generate-bindings.rsp" --output studio/Interop/FyuuNative.g.cs
+```
 
 ## 构建和运行示例
 

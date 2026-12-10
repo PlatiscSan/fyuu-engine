@@ -1,0 +1,55 @@
+<Window xmlns="https://github.com/avaloniaui"
+		xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+		xmlns:converters="using:Avalonia.Data.Converters"
+		xmlns:dialogs="clr-namespace:DialogHostAvalonia;assembly=DialogHost.Avalonia"
+		xmlns:views="using:FyuuStudio.Views"
+		x:Class="FyuuStudio.Views.MainWindow"
+		Title="FyuuStudio"
+		Width="1000"
+		Height="700">
+	<!-- @brief The modal host covers the entire shell, including the menu bar. -->
+	<dialogs:DialogHost Identifier="Main"
+						Background="{DynamicResource StudioSurfaceBrush}"
+						dialogs:DialogHostStyle.CornerRadius="{DynamicResource OverlayCornerRadius}"
+						dialogs:DialogHostStyle.BorderThickness="0"
+						dialogs:DialogHostStyle.BoxShadow="{DynamicResource StudioPanelShadow}">
+		<DockPanel>
+			<Menu DockPanel.Dock="Top">
+				<!-- @brief The File menu is visible when the active page supplies actions. -->
+				<MenuItem Header="_File"
+						  IsVisible="{ReflectionBinding $self.ItemsSource, Converter={x:Static converters:ObjectConverters.IsNotNull}}"
+						  ItemsSource="{ReflectionBinding #NavigationHost.CurrentPage?.DataContext?.FileMenuItems}">
+					<MenuItem.Styles>
+						<Style Selector="MenuItem">
+							<Setter Property="Header" Value="{ReflectionBinding Header}" />
+							<Setter Property="Command" Value="{ReflectionBinding Command}" />
+						</Style>
+					</MenuItem.Styles>
+				</MenuItem>
+				<!-- @brief Settings and Help are available on every page. -->
+				<MenuItem Header="_Settings">
+					<MenuItem x:Name="ThemesMenuItem" Header="_Themes" />
+					<!-- @brief Graphics startup settings are available in Release and RelWithDebInfo. -->
+					<MenuItem x:Name="GraphicsMenuItem" Header="_Graphics" IsVisible="False" />
+				</MenuItem>
+				<MenuItem Header="_Help">
+					<MenuItem x:Name="AboutMenuItem" Header="_About" />
+				</MenuItem>
+			</Menu>
+			<!-- @brief Routes workspace and settings pages and handles back navigation. -->
+			<NavigationPage x:Name="NavigationHost" IsBackButtonVisible="True" BarHeight="32"
+							PageTransition="{DynamicResource StudioPageTransition}">
+				<NavigationPage.Styles>
+					<Style Selector="ContentPage">
+						<Setter Property="HeaderTemplate">
+							<DataTemplate>
+								<TextBlock Text="{Binding}" FontSize="{DynamicResource StudioNavigationTitleSize}" />
+							</DataTemplate>
+						</Setter>
+					</Style>
+				</NavigationPage.Styles>
+				<views:StartPage />
+			</NavigationPage>
+		</DockPanel>
+	</dialogs:DialogHost>
+</Window>

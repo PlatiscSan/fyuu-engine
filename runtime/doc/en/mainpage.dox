@@ -75,7 +75,7 @@ the output's in-flight frames finish. Recreate the output when its pixel dimensi
 use the new ID in subsequent views.
 
 @code{.cpp}
-auto renderer = runtime.CreateRenderer();
+auto renderer = runtime.CreateRenderer(fyuu_engine::RenderBackend::Unknown);
 
 constexpr auto width = 640u;
 constexpr auto height = 360u;
