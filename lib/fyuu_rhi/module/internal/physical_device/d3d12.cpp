@@ -134,11 +134,13 @@ namespace fyuu_rhi {
 			                 )) &&
 			    ray_options.RaytracingTier != D3D12_RAYTRACING_TIER_NOT_SUPPORTED &&
 			    SUCCEEDED(device.As(&ray_device));
+			Microsoft::WRL::ComPtr<IDXGIOutput> output;
 			return {
 			    .mesh_shader = mesh,
 			    .task_shader = mesh,
 			    .ray_tracing_pipeline = ray,
-			    .acceleration_structure = ray
+			    .acceleration_structure = ray,
+			    .full_screen = physical_device->adapter->EnumOutputs(0u, &output) == S_OK
 			};
 		}
 	};

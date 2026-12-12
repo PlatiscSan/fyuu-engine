@@ -188,10 +188,9 @@ namespace fyuu_rhi {
 					features.pNext = &ray_features;
 				}
 			}
-			if (!features.pNext) {
-				return {};
+			if (features.pNext) {
+				device.getFeatures2(&features, dispatcher);
 			}
-			device.getFeatures2(&features, dispatcher);
 			bool const mesh = mesh_features.meshShader == vk::True;
 			return {
 			    .mesh_shader = mesh,
@@ -199,7 +198,14 @@ namespace fyuu_rhi {
 			    .ray_tracing_pipeline =
 			        ray_features.rayTracingPipeline && address_features.bufferDeviceAddress,
 			    .acceleration_structure = acceleration_features.accelerationStructure &&
-			        address_features.bufferDeviceAddress
+			        address_features.bufferDeviceAddress,
+#if defined(_WIN32)
+			    .full_screen = HasExtension(vk::EXTFullScreenExclusiveExtensionName) &&
+			        std::ranges::contains(
+			            physical_device->enabled_instance_extensions,
+			            vk::KHRGetSurfaceCapabilities2ExtensionName
+			        )
+#endif
 			};
 		}
 	};
@@ -425,6 +431,11 @@ namespace fyuu_rhi {
 			        physical_device->enabled_instance_extensions,
 			        vk::KHRGetSurfaceCapabilities2ExtensionName
 			    )) {
+#if defined(_WIN32)
+				if (supported_extensions.contains(vk::EXTFullScreenExclusiveExtensionName)) {
+					enabled_extensions.emplace_back(vk::EXTFullScreenExclusiveExtensionName);
+				}
+#endif
 				AddOptionalExtension(
 				    device_version,
 				    supported_extensions,

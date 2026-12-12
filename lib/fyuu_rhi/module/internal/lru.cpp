@@ -3,6 +3,7 @@ module;
 #if !defined(__cpp_lib_modules)
 #include <cstddef>
 #include <stdexcept>
+#include <utility>
 
 #include <functional>
 #endif // !defined(__cpp_lib_modules)
@@ -58,12 +59,12 @@ namespace fyuu_rhi {
 		}
 
 		/** @brief Inserts or updates a value, evicting the least recently used entry when full. */
-		void Put(Key const& key, Value const& value) {
+		template <class Input> void Put(Key const& key, Input&& value) {
 			auto found = m_entries.find(key);
 			if (found == m_entries.end()) {
-				found = m_entries.emplace(Entry{key, value}).first;
+				found = m_entries.emplace(Entry{key, std::forward<Input>(value)}).first;
 			} else {
-				found->value = value;
+				found->value = std::forward<Input>(value);
 			}
 			auto& order = m_entries.template get<1>();
 			order.relocate(order.begin(), m_entries.template project<1>(found));

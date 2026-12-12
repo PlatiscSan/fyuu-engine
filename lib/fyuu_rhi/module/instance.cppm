@@ -8,6 +8,9 @@ module;
 
 #include <vector>
 
+#if defined(__linux__) && !defined(__ANDROID__)
+#include <optional>
+#endif
 #include <variant>
 
 #include <string_view>
@@ -186,6 +189,13 @@ export namespace fyuu_rhi {
 		 */
 		std::filesystem::path cache_root;
 		log::Sink* sink = nullptr;
+#if defined(__linux__) && !defined(__ANDROID__)
+		/** @brief Selects EGL direct display for OpenGL using a DRM master file descriptor.
+		 * The instance duplicates the descriptor and retains it for its lifetime. The host
+		 * configures the output mode before presenting and retains DRM master permissions.
+		 */
+		std::optional<int> egl_drm_master_fd = std::nullopt;
+#endif
 	};
 
 	/**

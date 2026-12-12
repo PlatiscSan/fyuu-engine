@@ -1003,6 +1003,9 @@ namespace fyuu_rhi::execution {
 					) {
 						throw std::invalid_argument("Metal presentation binding is invalid");
 					}
+					if (present->mode == PresentationMode::FullScreen) {
+						throw std::invalid_argument("Metal presentation does not support exclusive fullscreen");
+					}
 					auto layer = presentation_targets[present->target];
 					if (!layer) {
 						throw std::invalid_argument("Metal presentation target is null");

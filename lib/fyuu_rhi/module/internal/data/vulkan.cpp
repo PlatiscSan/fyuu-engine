@@ -22,6 +22,8 @@ module;
 #include <variant>
 #include <string_view>
 
+#elif defined(__linux__) && defined(__clang__)
+#include <memory>
 #endif // !defined(__cpp_lib_modules)
 #if !defined(__APPLE__) && defined(FYUU_RHI_USE_VULKAN_HEADER)
 #include <vulkan/vulkan_shared.hpp>
@@ -230,23 +232,19 @@ namespace fyuu_rhi::vulkan {
 
 	struct PlatformHandleHash {
 		std::size_t operator()(execution::PlatformHandle const& value) const noexcept {
-#if defined(__linux__)
-			return std::visit(
-			    [](auto const& handle) {
-				    using Handle = std::remove_cvref_t<decltype(handle)>;
-				    std::size_t first;
-				    std::size_t second;
-				    if constexpr (std::same_as<Handle, execution::X11PlatformHandle>) {
-					    first = std::hash<Display*>{}(handle.display);
-					    second = std::hash<Window>{}(handle.window);
-				    } else {
-					    first = std::hash<wl_display*>{}(handle.display);
-					    second = std::hash<wl_surface*>{}(handle.surface);
-				    }
-				    return first ^ (second + 0x9e3779b9u + (first << 6u) + (first >> 2u));
-			    },
-			    value
-			);
+#if defined(__linux__) && !defined(__ANDROID__)
+			auto const Combine = [](std::size_t first, std::size_t second) {
+				return first ^ (second + 0x9e3779b9u + (first << 6u) + (first >> 2u));
+			};
+			if (auto const* x11 = std::get_if<execution::X11PlatformHandle>(&value)) {
+				return Combine(std::hash<decltype(x11->display)>{}(x11->display),
+				               std::hash<decltype(x11->window)>{}(x11->window));
+			}
+			if (auto const* wayland = std::get_if<execution::WaylandPlatformHandle>(&value)) {
+				return Combine(std::hash<decltype(wayland->display)>{}(wayland->display),
+				               std::hash<decltype(wayland->surface)>{}(wayland->surface));
+			}
+			return std::hash<std::uint32_t>{}(std::get<execution::DrmPlatformHandle>(value).crtc_id);
 #else
 			return std::hash<execution::PlatformHandle>{}(value);
 #endif
@@ -291,6 +289,7 @@ namespace fyuu_rhi::vulkan {
 			vk::Extent2D extent{0u, 0u};
 			std::uint32_t buffer_count = 0u;
 			vk::PresentModeKHR present_mode = vk::PresentModeKHR::eFifo;
+			bool exclusive = false;
 			bool out_of_date = false;
 			bool swapchain_maintenance1_supported = false;
 			bool fifo_latest_ready_supported = false;

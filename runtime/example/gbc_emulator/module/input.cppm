@@ -4,6 +4,7 @@ module;
 #include <stdexcept>
 #include <utility>
 
+#include <algorithm>
 #include <iterator>
 
 #include <string>
@@ -19,6 +20,7 @@ module;
 
 #include <optional>
 
+#include <charconv>
 #include <string_view>
 
 #include <filesystem>
@@ -27,7 +29,7 @@ module;
 #endif
 #include <SDL3/SDL.h>
 #include <boost/scope/scope_exit.hpp>
-#include <nlohmann/json.hpp>
+#include <yaml-cpp/yaml.h>
 
 export module fyuu_gbc.input;
 import fyuu_gbc;
@@ -43,12 +45,61 @@ export namespace fyuu_gbc {
 		SDL_Scancode a, b, start, select, quit;
 	};
 
+	/** @brief Presentation modes used at startup and when switching fullscreen. */
+	enum class WindowMode { Windowed, FullscreenWindowed, Fullscreen };
+
+	/** @brief Display resolution in physical pixels. */
+	struct Resolution {
+		int width;
+		int height;
+	};
+
+	/** @brief Startup mode and optional exclusive fullscreen resolution. */
+	struct DisplaySettings {
+		WindowMode mode = WindowMode::Windowed;
+		std::optional<Resolution> resolution;
+	};
+
+	/** @brief Display settings and keyboard bindings loaded at startup. */
+	struct Configuration {
+		DisplaySettings display;
+		KeyBindings keys;
+	};
+
+	/** @brief Parses a positive pixel resolution in WIDTHxHEIGHT format. */
+	std::optional<Resolution> ParseResolution(std::string_view text) {
+		auto const separator = text.find_first_of("xX");
+		if (separator == std::string_view::npos) {
+			return std::nullopt;
+		}
+		Resolution resolution{};
+		auto const* split = text.data() + separator;
+		auto const [width_end, width_error] = std::from_chars(text.data(), split, resolution.width);
+		auto const [height_end, height_error] =
+		    std::from_chars(split + 1, text.data() + text.size(), resolution.height);
+		if (width_error != std::errc{} || width_end != split || resolution.width <= 0 ||
+		    height_error != std::errc{} || height_end != text.data() + text.size() ||
+		    resolution.height <= 0) {
+			return std::nullopt;
+		}
+		return resolution;
+	}
+
 } // namespace fyuu_gbc
 
 namespace {
 	using fyuu_gbc::Button;
 	using fyuu_gbc::KeyBindings;
-	using Json = nlohmann::ordered_json;
+
+	struct DisplayModeOption {
+		std::string_view name;
+		fyuu_gbc::WindowMode mode;
+	};
+	constexpr DisplayModeOption s_display_modes[]{
+	    {"windowed", fyuu_gbc::WindowMode::Windowed},
+	    {"fullscreen_windowed", fyuu_gbc::WindowMode::FullscreenWindowed},
+	    {"fullscreen", fyuu_gbc::WindowMode::Fullscreen}
+	};
 
 	struct Binding {
 		std::string_view name;
@@ -69,114 +120,174 @@ namespace {
 		 {"quit", &KeyBindings::quit, SDL_SCANCODE_ESCAPE, std::nullopt}}
 	);
 
-	/** @brief Saves defaults to a new file and returns the bindings when creation succeeds. */
-	std::optional<KeyBindings> CreateDefaultConfig(
+	/** @brief Writes the default YAML settings without replacing an existing file. */
+	std::optional<fyuu_gbc::Configuration> CreateDefaultConfig(
 	    std::filesystem::path const& path,
 	    std::string_view label
 	) {
-		KeyBindings defaults{};
-		auto config = Json::object();
+		fyuu_gbc::Configuration defaults{};
+		YAML::Emitter yaml;
+		yaml << YAML::BeginMap << YAML::Key << "display" << YAML::Value << YAML::BeginMap
+		     << YAML::Key << "mode" << YAML::Value << s_display_modes[0].name.data() << YAML::Key
+		     << "resolution" << YAML::Value << YAML::LowerNull << YAML::Null << YAML::EndMap
+		     << YAML::Key << "keys" << YAML::Value << YAML::BeginMap;
 		for (auto const& binding : s_bindings) {
-			defaults.*binding.key = binding.default_key;
-			config[binding.name] = SDL_GetScancodeName(binding.default_key);
+			defaults.keys.*binding.key = binding.default_key;
+			yaml << YAML::Key << binding.name.data() << YAML::Value
+			     << SDL_GetScancodeName(binding.default_key);
 		}
-		auto const contents = config.dump(2) + '\n';
+		yaml << YAML::EndMap << YAML::EndMap;
+		if (!yaml.good()) {
+			throw std::runtime_error{
+			    std::format("Cannot generate configuration {} ({})", label, yaml.GetLastError())
+			};
+		}
 		std::ofstream output(path, std::ios::noreplace);
 		if (!output) {
 			if (std::filesystem::exists(path)) {
 				return std::nullopt;
 			}
-			throw std::runtime_error{std::format("Cannot create key config {}", label)};
+			throw std::runtime_error{std::format("Cannot create configuration {}", label)};
 		}
 		boost::scope::scope_exit RemoveIncomplete{[&path]() noexcept {
 			std::error_code error;
 			std::filesystem::remove(path, error);
 		}};
-		output << contents;
+		output << yaml.c_str() << '\n';
 		output.close();
 		if (!output) {
-			throw std::runtime_error{std::format("Cannot write key config {}", label)};
+			throw std::runtime_error{std::format("Cannot write configuration {}", label)};
 		}
 		RemoveIncomplete.set_active(false);
 		return defaults;
+	}
+
+	/** @brief Reads the startup mode and optional exclusive fullscreen resolution. */
+	fyuu_gbc::DisplaySettings ReadDisplaySettings(YAML::Node const& display) {
+		if (!display || !display.IsMap()) {
+			throw std::invalid_argument{"Expected a display mapping"};
+		}
+		auto const mode = display["mode"];
+		auto const resolution = display["resolution"];
+		if (!mode || !mode.IsScalar() || display.size() != (resolution ? 2u : 1u)) {
+			throw std::invalid_argument{"Expected display.mode and optional display.resolution"};
+		}
+		fyuu_gbc::DisplaySettings settings{};
+		auto const option =
+		    std::ranges::find(s_display_modes, mode.Scalar(), &DisplayModeOption::name);
+		if (option == std::end(s_display_modes)) {
+			throw std::invalid_argument{
+			    "display.mode must be windowed, fullscreen_windowed or fullscreen"
+			};
+		}
+		settings.mode = option->mode;
+		if (resolution && !resolution.IsNull()) {
+			settings.resolution = resolution.IsScalar() ?
+			    fyuu_gbc::ParseResolution(resolution.Scalar()) :
+			    std::nullopt;
+			if (!settings.resolution) {
+				throw std::invalid_argument{
+				    "display.resolution must be null or a positive WIDTHxHEIGHT"
+				};
+			}
+		}
+		return settings;
+	}
+
+	/** @brief Reads the physical keyboard bindings for every emulator action. */
+	KeyBindings ReadKeyBindings(YAML::Node const& bindings) {
+		if (!bindings || !bindings.IsMap() || bindings.size() != s_bindings.size()) {
+			throw std::invalid_argument{"Expected a keys mapping with one binding for each action"};
+		}
+		KeyBindings keys{};
+		for (auto const& binding : s_bindings) {
+			auto const value = bindings[binding.name.data()];
+			if (!value || !value.IsScalar()) {
+				throw std::invalid_argument{
+				    std::format("Expected a key name for keys.{}", binding.name)
+				};
+			}
+			auto const& name = value.Scalar();
+			auto const scancode = name.find('\0') == std::string::npos ?
+			    SDL_GetScancodeFromName(name.c_str()) :
+			    SDL_SCANCODE_UNKNOWN;
+			if (scancode == SDL_SCANCODE_UNKNOWN) {
+				throw std::invalid_argument{
+				    std::format("Unknown key '{}' for keys.{}", name, binding.name)
+				};
+			}
+			keys.*binding.key = scancode;
+		}
+		return keys;
 	}
 } // namespace
 
 export namespace fyuu_gbc {
 
-	/** @brief Loads the selected key config, creating it with default bindings if absent. */
-	KeyBindings LoadKeyBindings(std::filesystem::path const& path) {
+	/** @brief Loads the YAML settings, creating the default file if absent. */
+	Configuration LoadConfiguration(std::filesystem::path const& path) {
 		auto const utf8_path = path.u8string();
 		std::string_view const label{
 		    reinterpret_cast<char const*>(utf8_path.data()),
 		    utf8_path.size()
 		};
+		auto const extension = path.extension();
+		if (extension != ".yaml" && extension != ".yml") {
+			throw std::invalid_argument{
+			    std::format("Configuration {} must use a .yaml or .yml extension", label)
+			};
+		}
 		if (!std::filesystem::exists(path)) {
 			if (auto defaults = CreateDefaultConfig(path, label)) {
 				return *defaults;
 			}
 		}
 		if (!std::filesystem::is_regular_file(path)) {
-			throw std::runtime_error{std::format("Key config {} is not a regular file", label)};
+			throw std::runtime_error{std::format("Configuration {} is not a regular file", label)};
 		}
 		std::ifstream input(path);
 		if (!input) {
-			throw std::runtime_error{std::format("Cannot open key config {}", label)};
+			throw std::runtime_error{std::format("Cannot open configuration {}", label)};
 		}
-		Json config;
 		try {
-			config = Json::parse(input);
-		} catch (Json::exception const& error) {
-			throw std::invalid_argument{
-			    std::format("Invalid key config {} ({})", label, error.what())
-			};
-		}
-		if (!config.is_object()) {
-			throw std::invalid_argument{std::format("Key config {} must be a JSON object", label)};
-		}
-
-		KeyBindings keys{};
-		for (auto const& binding : s_bindings) {
-			auto const name = binding.name;
-			auto const entry = config.find(name);
-			if (entry == config.end() || !entry->is_string()) {
+			auto const documents = YAML::LoadAll(input);
+			if (documents.size() != 1 || !documents.front().IsMap() ||
+			    documents.front().size() != 2) {
 				throw std::invalid_argument{
-				    std::format("Key config {} requires a string for '{}'", label, name)
+				    "Expected one YAML document with display and keys mappings"
 				};
 			}
-			auto const& value = entry->get_ref<std::string const&>();
-			auto const scancode = value.find('\0') == std::string::npos ?
-			    SDL_GetScancodeFromName(value.c_str()) :
-			    SDL_SCANCODE_UNKNOWN;
-			if (scancode == SDL_SCANCODE_UNKNOWN) {
-				throw std::invalid_argument{
-				    std::format("Unknown key '{}' for '{}' in {}", value, name, label)
-				};
-			}
-			keys.*binding.key = scancode;
-		}
-		if (config.size() != s_bindings.size()) {
+			auto const& config = documents.front();
+			return {
+			    .display = ReadDisplaySettings(config["display"]),
+			    .keys = ReadKeyBindings(config["keys"])
+			};
+		} catch (YAML::Exception const& error) {
 			throw std::invalid_argument{
-			    std::format("Key config {} contains an unknown action", label)
+			    std::format("Invalid configuration {} ({})", label, error.what())
+			};
+		} catch (std::invalid_argument const& error) {
+			throw std::invalid_argument{
+			    std::format("Invalid configuration {} ({})", label, error.what())
 			};
 		}
-		return keys;
 	}
 
-	/** @brief Maps the current keyboard state to the joypad's pressed-button mask. */
-	std::uint8_t ReadButtons(KeyBindings const& keys) {
+	/** @brief Maps the current keyboard state to the joypad, excluding a consumed host key. */
+	std::uint8_t ReadButtons(KeyBindings const& keys, SDL_Scancode consumed_key) {
 		auto const* pressed = SDL_GetKeyboardState(nullptr);
 		std::uint8_t buttons = 0;
 		for (auto const& binding : s_bindings) {
-			if (binding.button && pressed[keys.*binding.key]) {
+			auto const key = keys.*binding.key;
+			if (binding.button && key != consumed_key && pressed[key]) {
 				buttons |= std::to_underlying(*binding.button);
 			}
 		}
 		return buttons;
 	}
 
-	/** @brief Shows the active keyboard bindings in a modal dialog owned by the emulator window. */
-	bool ShowKeyBindings(SDL_Window* window, KeyBindings const& keys) {
+	/** @brief Formats the active keyboard bindings for the Help panel. */
+	std::string FormatKeyBindings(KeyBindings const& keys) {
 		std::string message;
 		for (auto const& binding : s_bindings) {
 			std::format_to(
@@ -187,12 +298,7 @@ export namespace fyuu_gbc {
 			    SDL_GetScancodeName(keys.*binding.key)
 			);
 		}
-		return SDL_ShowSimpleMessageBox(
-		    SDL_MESSAGEBOX_INFORMATION,
-		    "Key Bindings",
-		    message.c_str(),
-		    window
-		);
+		return message;
 	}
 
 } // namespace fyuu_gbc

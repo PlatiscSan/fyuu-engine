@@ -7,6 +7,9 @@ module;
 
 #include <span>
 #endif // !defined(__cpp_lib_modules)
+#if defined(_WIN32) && !defined(__EMSCRIPTEN__)
+#include <Windows.h>
+#endif
 
 module fyuu_rhi:command_scheduler_dispatch;
 #if defined(__cpp_lib_modules)
@@ -16,6 +19,21 @@ import :native_operations;
 import :execution;
 
 namespace fyuu_rhi::execution {
+#if defined(_WIN32) && !defined(__EMSCRIPTEN__)
+	/** @brief Reads the monitor's active resolution in physical pixels. */
+	FullScreenResolution ReadDisplayResolution(HMONITOR monitor) {
+		MONITORINFOEX info{};
+		info.cbSize = sizeof(info);
+		DEVMODE mode{};
+		mode.dmSize = sizeof(mode);
+		if (!GetMonitorInfo(monitor, &info) ||
+		    !EnumDisplaySettings(info.szDevice, ENUM_CURRENT_SETTINGS, &mode)) {
+			throw std::runtime_error("Cannot query the Win32 target display resolution");
+		}
+		return {mode.dmPelsWidth, mode.dmPelsHeight};
+	}
+#endif
+
 	/** @brief Identifies attachment defaults that must be resolved before native recording. */
 	bool UsesDefaultClear(BeginRendering const& value) noexcept {
 		for (auto const& color : value.colors) {

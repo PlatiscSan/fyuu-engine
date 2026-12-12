@@ -8,6 +8,8 @@ FyuuRHI is a C++23 interface for submitting GPU work through Direct3D 12, Vulkan
 
 Run these commands from the FyuuRHI source directory with a C++23 compiler that supports modules, CMake 3.28 or later, and vcpkg.
 
+Linux builds require the `libdrm` development package.
+
 ```sh
 git submodule update --init -- external/metal-cpp
 cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE=path/to/vcpkg/scripts/buildsystems/vcpkg.cmake -DCMAKE_BUILD_TYPE=RelWithDebInfo -DFYUU_RHI_BUILD_EXAMPLES=ON
@@ -54,5 +56,11 @@ void SubmitBufferCopy(
     operation.start();
 }
 ```
+
+## EGL direct display on Linux
+
+Create an OpenGL instance with `InstanceDescriptor::egl_drm_master_fd` set to a primary DRM device descriptor with master permissions. Set up an active display mode through DRM before presenting. The instance duplicates the descriptor and uses an EGL driver with DRM output and EGLStream support.
+
+Bind `DrmPlatformHandle{crtc_id}` as the presentation target and record `Present` with `PresentationMode::FullScreen`. The CRTC identifies the active display controller on the selected DRM device. If you specify `Present::fullscreen_resolution`, it must match the active mode. Retain DRM master permissions and the configured mode until you destroy the scheduler.
 
 [Apache License 2.0](LICENSE.txt)

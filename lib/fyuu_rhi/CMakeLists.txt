@@ -212,6 +212,7 @@ elseif(UNIX AND NOT ANDROID AND NOT APPLE)
 	find_package(OpenGL REQUIRED COMPONENTS OpenGL EGL)
 	find_package(X11 REQUIRED)
 	pkg_check_modules(WAYLAND_CLIENT REQUIRED IMPORTED_TARGET wayland-client)
+	pkg_check_modules(LIBDRM REQUIRED IMPORTED_TARGET libdrm)
 	target_link_libraries(
 		${PROJECT_NAME}
 		PRIVATE
@@ -219,6 +220,7 @@ elseif(UNIX AND NOT ANDROID AND NOT APPLE)
 			OpenGL::EGL
 			X11::X11
 			PkgConfig::WAYLAND_CLIENT
+			PkgConfig::LIBDRM
 	)
 elseif(ANDROID)
 	target_compile_definitions(${PROJECT_NAME} PRIVATE VK_USE_PLATFORM_ANDROID_KHR)

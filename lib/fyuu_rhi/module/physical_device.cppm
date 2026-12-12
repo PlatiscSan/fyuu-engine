@@ -56,9 +56,9 @@ export namespace fyuu_rhi {
 
 		/**
 		 * \~english
-		 * @brief Optional shader stages exposed by this adapter through its RHI backend.
+		 * @brief Optional capabilities exposed by this adapter through its RHI backend.
 		 * \~chinese
-		 * @brief 适配器通过其 RHI 后端提供的可选着色阶段。
+		 * @brief 适配器通过其 RHI 后端提供的可选能力。
 		 * \~
 		 */
 		struct Capabilities {
@@ -66,6 +66,14 @@ export namespace fyuu_rhi {
 			bool task_shader = false;
 			bool ray_tracing_pipeline = false;
 			bool acceleration_structure = false;
+			/**
+			 * \~english
+			 * @brief Supports exclusive fullscreen presentation on a compatible target.
+			 * \~chinese
+			 * @brief 支持向兼容目标独占全屏呈现。
+			 * \~
+			 */
+			bool full_screen = false;
 		};
 
 		/**

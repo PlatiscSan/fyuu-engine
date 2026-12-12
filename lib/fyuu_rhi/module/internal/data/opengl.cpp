@@ -26,6 +26,8 @@ module;
 #include <optional>
 #include <variant>
 
+#include <string_view>
+
 #include <span>
 #include <stop_token>
 #endif // !defined(__cpp_lib_modules)
@@ -151,6 +153,9 @@ namespace fyuu_rhi::opengl {
 	}
 
 #if defined(__linux__) || defined(__ANDROID__)
+	/** @brief Reports the current EGL error for a failed operation. */
+	[[noreturn]] void ThrowEGL(std::string_view operation);
+
 	struct EGLDisplayDeleter {
 		void operator()(EGLDisplay display) const noexcept;
 	};
@@ -170,6 +175,34 @@ namespace fyuu_rhi::opengl {
 	using ManagedEGLDisplay = boost::scope::unique_resource<EGLDisplay, EGLDisplayDeleter>;
 	using ManagedEGLSurface = boost::scope::unique_resource<EGLSurface, EGLSurfaceDeleter>;
 	using ManagedEGLContext = boost::scope::unique_resource<EGLContext, EGLContextDeleter>;
+
+	struct EGLThreadContext {
+		ManagedEGLSurface surface;
+		ManagedEGLContext context;
+		std::uint64_t generation;
+	};
+#if defined(__linux__) && !defined(__ANDROID__)
+	struct DrmFileDeleter {
+		void operator()(int descriptor) const noexcept;
+	};
+	using ManagedDrmFile = boost::scope::unique_resource<int, DrmFileDeleter>;
+
+	/** @brief An EGL surface and its optional stream consumer, released in that order. */
+	struct EGLPresentationDrawable {
+		EGLSurface surface = EGL_NO_SURFACE;
+		EGLStreamKHR stream = EGL_NO_STREAM_KHR;
+		EGLOutputLayerEXT layer = EGL_NO_OUTPUT_LAYER_EXT;
+		EGLAttrib original_swap_interval = 0;
+	};
+
+	struct EGLPresentationDrawableDeleter {
+		EGLDisplay display;
+		void operator()(EGLPresentationDrawable const& drawable) const noexcept;
+	};
+
+	using ManagedEGLPresentationDrawable =
+	    boost::scope::unique_resource<EGLPresentationDrawable, EGLPresentationDrawableDeleter>;
+#endif // defined(__linux__) && !defined(__ANDROID__)
 #endif // defined(__linux__) || defined(__ANDROID__)
 
 	/** @brief Window system an OpenGL instance was created through. */
@@ -258,6 +291,7 @@ namespace fyuu_rhi::opengl {
 
 	/** @brief One OpenGL instance created through EGL. */
 	struct EGL : GLInstance {
+		std::optional<ManagedDrmFile> drm_file;
 		ManagedEGLDisplay display;
 		EGLConfig config;
 		ManagedEGLSurface surface;
@@ -285,6 +319,9 @@ namespace fyuu_rhi::opengl {
 #endif
 
 #if defined(__linux__) || defined(__ANDROID__)
+	/** @brief Creates a shared context with a pbuffer reserved for the calling thread. */
+	EGLThreadContext CreateEGLThreadContext(EGL const* instance);
+
 	/** @brief Returns the EGL view of @p instance, or null when it uses another window system. */
 	inline EGL const* AsEGL(GLInstance const* instance) noexcept {
 		if (!instance || instance->window_system != WindowSystem::EGL) {
@@ -362,8 +399,10 @@ namespace fyuu_rhi::opengl {
 			execution::PlatformHandle handle{};
 #if defined(_WIN32)
 			HDC device_context = nullptr;
-#elif defined(__ANDROID__) || defined(__linux__)
+#elif defined(__ANDROID__)
 			EGLSurface surface = EGL_NO_SURFACE;
+#elif defined(__linux__)
+			std::optional<ManagedEGLPresentationDrawable> egl_drawable;
 #endif
 		};
 

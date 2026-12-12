@@ -37,13 +37,13 @@ module;
 #include <format>
 
 #include <stop_token>
+#elif defined(__linux__) && defined(__clang__)
+#include <functional>
+
+#include <variant>
 #endif // !defined(__cpp_lib_modules)
 #if defined(_WIN32)
 #include <Windows.h>
-#elif defined(__linux__)
-#include <X11/Xlib.h>
-#include <wayland-client-core.h>
-#include <wayland-util.h>
 #elif defined(__ANDROID__)
 #include <android/native_window.h>
 #endif // defined(_WIN32)
@@ -176,7 +176,7 @@ namespace {
 		return instance.CreateSurface(&descriptor);
 #elif defined(__linux__)
 		return std::visit(
-		    [&instance](auto const& native) {
+		    [&instance](auto const& native) -> wgpu::Surface {
 			    using Native = std::remove_cvref_t<decltype(native)>;
 			    if constexpr (std::same_as<Native, X11PlatformHandle>) {
 				    wgpu::SurfaceDescriptorFromXlibWindow source{};
@@ -185,13 +185,15 @@ namespace {
 				    wgpu::SurfaceDescriptor descriptor{};
 				    descriptor.nextInChain = &source;
 				    return instance.CreateSurface(&descriptor);
-			    } else {
+			    } else if constexpr (std::same_as<Native, WaylandPlatformHandle>) {
 				    wgpu::SurfaceDescriptorFromWaylandSurface source{};
 				    source.display = native.display;
 				    source.surface = native.surface;
 				    wgpu::SurfaceDescriptor descriptor{};
 				    descriptor.nextInChain = &source;
 				    return instance.CreateSurface(&descriptor);
+			    } else {
+				    throw std::invalid_argument("A DRM CRTC presentation target requires an EGL device");
 			    }
 		    },
 		    handle
@@ -1617,6 +1619,9 @@ namespace fyuu_rhi::execution {
 					}
 					if (present->target >= presentation_targets.size()) {
 						throw std::invalid_argument("WebGPU presentation binding is invalid");
+					}
+					if (present->mode == PresentationMode::FullScreen) {
+						throw std::invalid_argument("WebGPU presentation does not support exclusive fullscreen");
 					}
 					auto target = presentation_targets[present->target];
 					if (std::ranges::find(active_presentation_targets, target) !=

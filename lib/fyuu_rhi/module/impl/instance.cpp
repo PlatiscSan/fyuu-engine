@@ -96,6 +96,11 @@ namespace {
 	    fyuu_rhi::Backend backend,
 	    fyuu_rhi::InstanceDescriptor const& descriptor
 	) {
+#if defined(__linux__) && !defined(__ANDROID__)
+		if (descriptor.egl_drm_master_fd && backend != fyuu_rhi::Backend::OpenGL) {
+			throw std::invalid_argument("An EGL DRM master descriptor requires the OpenGL backend");
+		}
+#endif
 		auto logger = fyuu_rhi::log::Acquire(descriptor.sink);
 		auto cache = fyuu_rhi::cache::Create(
 		    descriptor.application_name,
@@ -119,9 +124,9 @@ namespace {
 				}();
 			case fyuu_rhi::Backend::OpenGL:
 #if defined(__linux__) && !defined(__ANDROID__)
-				if (std::getenv("WAYLAND_DISPLAY") != nullptr) {
+				if (descriptor.egl_drm_master_fd || std::getenv("WAYLAND_DISPLAY") != nullptr) {
 					return fyuu_rhi::CreateInstance<fyuu_rhi::opengl::EGL>{
-					    std::move(logger), std::move(cache)
+					    std::move(logger), std::move(cache), descriptor.egl_drm_master_fd
 					}();
 				}
 				return fyuu_rhi::CreateInstance<fyuu_rhi::opengl::GLX>{

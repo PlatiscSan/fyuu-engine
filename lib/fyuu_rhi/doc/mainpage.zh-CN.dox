@@ -199,10 +199,21 @@ CompletionToken 是后端提交后的 move-only 状态：Poll() 非阻塞查询�
 
 @section presentation 平台窗口与 Present
 
-PlatformHandle 在 Windows 为 HWND，在 Android 为 ANativeWindow*，在 Linux 为 X11 或
-Wayland variant，在 Apple 平台为 CA::MetalLayer*。窗口、事件循环、尺寸变化和关闭流程由
-应用管理。Present::target 对应 CommandGraphBindings::SetPresentationTarget 的槽位；一张
-图可呈现多个不同目标。
+PlatformHandle 在 Windows 为 HWND，在 Android 为 ANativeWindow*，在 Linux 为 X11、
+Wayland 或 DRM CRTC 句柄，在 Apple 平台为 CA::MetalLayer*。宿主管理窗口、事件、
+调整尺寸和关闭。Present::target 对应 SetPresentationTarget 的槽位。一张图可以呈现到
+多个不同目标。
+
+普通窗口使用 Present::mode 的 Windowed，由宿主配置的无边框全屏窗口使用
+FullScreenWindowed。FullScreen 通过 Direct3D 12、支持 VK_EXT_full_screen_exclusive
+的 Win32 Vulkan 或使用 DRM CRTC 的 Linux EGL 请求独占呈现。切换模式前，先等待
+同一目标的在途呈现完成。PhysicalDevice::Capabilities::full_screen 报告适配器是否
+支持独占全屏。
+
+Present::fullscreen_resolution 以像素为单位指定显示分辨率，省略时使用当前分辨率。
+Direct3D 12 通过 DXGI 设置请求的显示模式。使用 Win32 Vulkan 或 Linux EGL 时，
+宿主在呈现前设置显示模式，RHI 校验当前分辨率。Linux EGL 通过
+InstanceDescriptor::egl_drm_master_fd 接收 DRM master 描述符。
 
 @section errors 错误与停止
 

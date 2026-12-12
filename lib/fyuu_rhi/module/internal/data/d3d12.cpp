@@ -5,6 +5,7 @@ module;
 #include <deque>
 #include <exception>
 #include <memory>
+#include <utility>
 #include <mutex>
 #include <unordered_map>
 #include <vector>
@@ -81,10 +82,28 @@ namespace fyuu_rhi::d3d12 {
 			std::uint64_t fence_value;
 		};
 
-		struct SwapChain {
-			std::vector<BackBuffer> back_buffers;
-			Microsoft::WRL::ComPtr<IDXGISwapChain3> impl;
-			bool tearing_supported = false;
+		/** @brief Owns the swapchain and releases exclusive fullscreen before destroying it. */
+		class SwapChain {
+		public:
+			std::vector<BackBuffer> m_back_buffers;
+			Microsoft::WRL::ComPtr<IDXGISwapChain3> m_impl;
+			bool m_tearing_supported = false;
+
+			SwapChain() = default;
+			SwapChain(SwapChain&&) noexcept = default;
+			SwapChain& operator=(SwapChain&& other) noexcept {
+				m_back_buffers.swap(other.m_back_buffers);
+				m_impl.Swap(other.m_impl);
+				std::swap(m_tearing_supported, other.m_tearing_supported);
+				return *this;
+			}
+
+			~SwapChain() {
+				BOOL fullscreen = FALSE;
+				if (m_impl && SUCCEEDED(m_impl->GetFullscreenState(&fullscreen, nullptr)) && fullscreen) {
+					m_impl->SetFullscreenState(FALSE, nullptr);
+				}
+			}
 		};
 
 		/// @brief Bounded map from a window handle to its swapchain; least recent is evicted.

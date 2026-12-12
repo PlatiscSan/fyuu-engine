@@ -224,11 +224,23 @@ token directly.
 
 @section presentation Platform handles and presentation
 
-PlatformHandle is HWND on Windows, ANativeWindow* on Android, an X11/Wayland
-variant on Linux, and CA::MetalLayer* on Apple platforms. The application owns
-the window, event loop, resize handling, and close flow. Present::target refers
-to a SetPresentationTarget slot, not to a resource slot. One graph may present
-to several distinct targets.
+PlatformHandle is HWND on Windows, ANativeWindow* on Android, an X11, Wayland,
+or DRM CRTC handle on Linux, and CA::MetalLayer* on Apple platforms. The host
+manages windows, events, resizing, and closing. Present::target identifies a
+SetPresentationTarget slot. A graph can present to several distinct targets.
+
+Set Present::mode to Windowed for a regular window or FullScreenWindowed for
+a borderless fullscreen window configured by the host. FullScreen requests
+exclusive presentation through Direct3D 12, Win32 Vulkan with
+VK_EXT_full_screen_exclusive, or Linux EGL on a DRM CRTC. Finish the target's
+earlier presents before submitting a different mode.
+PhysicalDevice::Capabilities::full_screen reports adapter-level support.
+
+Present::fullscreen_resolution specifies the display size in pixels. Omit it
+to use the active resolution. Direct3D 12 sets the requested mode through DXGI.
+With Win32 Vulkan or Linux EGL, the host sets the display mode before presenting
+and the RHI checks the active resolution. For Linux EGL, supply the DRM master
+descriptor through InstanceDescriptor::egl_drm_master_fd.
 
 @section errors Errors and stopping
 

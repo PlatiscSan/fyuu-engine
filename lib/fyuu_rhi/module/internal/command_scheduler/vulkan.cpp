@@ -32,6 +32,10 @@ module;
 #include <concepts>
 #include <ranges>
 #include <span>
+#elif defined(__linux__) && defined(__clang__)
+#include <functional>
+
+#include <variant>
 #endif // !defined(__cpp_lib_modules)
 #if !defined(__APPLE__)
 #if defined(_WIN32)
@@ -530,13 +534,15 @@ namespace {
 				        handle.window
 				    );
 				    return instance->createXlibSurfaceKHR(info, nullptr, dispatcher);
-			    } else {
+			    } else if constexpr (std::same_as<Handle, WaylandPlatformHandle>) {
 				    vk::WaylandSurfaceCreateInfoKHR info(
 				        vk::WaylandSurfaceCreateFlagsKHR{},
 				        handle.display,
 				        handle.surface
 				    );
 				    return instance->createWaylandSurfaceKHR(info, nullptr, dispatcher);
+			    } else {
+				    throw std::invalid_argument("A DRM CRTC presentation target requires an EGL device");
 			    }
 		    },
 		    target
@@ -547,11 +553,9 @@ namespace {
 
 	std::pair<vk::PresentModeKHR, bool> SelectPresentMode(
 	    vulkan::CommandSchedulerContext const* scheduler,
-	    vk::SharedSurfaceKHR const& surface,
+	    std::span<vk::PresentModeKHR const> modes,
 	    bool vertical_sync
 	) {
-		auto modes =
-		    scheduler->physical_device->getSurfacePresentModesKHR(*surface, *scheduler->dispatcher);
 		vk::PhysicalDevicePresentModeFifoLatestReadyFeaturesKHR fifo_features;
 		vk::PhysicalDeviceFeatures2 device_features;
 		device_features.pNext = &fifo_features;
@@ -610,11 +614,13 @@ namespace {
 	PresentationContext::SwapChain CreateSwapChain(
 	    vulkan::CommandSchedulerContext const* scheduler,
 	    vk::SharedSurfaceKHR const& surface,
+	    vk::SurfaceCapabilitiesKHR const& capabilities,
 	    ResourceMetadata const& source,
 	    std::uint32_t family,
-	    std::uint32_t buffer_count,
+	    Present const& command,
 	    vk::PresentModeKHR present_mode,
 	    bool fifo_latest_ready_supported,
+	    void const* fullscreen_info,
 	    PresentationContext::SwapChain const* previous
 	) {
 		if (source.image_type != vk::ImageType::e2D ||
@@ -625,8 +631,7 @@ namespace {
 			    "Vulkan presentation source must be a single-sampled 2D texture"
 			);
 		}
-		auto capabilities =
-		    scheduler->physical_device->getSurfaceCapabilitiesKHR(*surface, *scheduler->dispatcher);
+		auto const buffer_count = command.buffer_count;
 		if (buffer_count < capabilities.minImageCount ||
 		    (capabilities.maxImageCount != 0u && buffer_count > capabilities.maxImageCount)) {
 			throw std::invalid_argument("Vulkan swapchain buffer count is unsupported");
@@ -683,9 +688,8 @@ namespace {
 		    present_mode,
 		    true
 		);
-		// Vulkan resizes a swapchain by creating its replacement. Supplying the
-		// previous handle lets the implementation transfer reusable presentation
-		// resources, while the old object remains valid if creation fails.
+		info.pNext = fullscreen_info;
+		/// @brief Passing oldSwapchain retires it even when creation fails.
 		if (previous) {
 			info.oldSwapchain = *previous->impl;
 		}
@@ -730,6 +734,7 @@ namespace {
 		result.extent = extent;
 		result.buffer_count = buffer_count;
 		result.present_mode = present_mode;
+		result.exclusive = command.mode == PresentationMode::FullScreen;
 		result.out_of_date = false;
 		/** @note Present fences require logical-device enablement, not adapter support.
 		 * This also selects the acquire-fence fallback for devices without enablement.
@@ -737,6 +742,16 @@ namespace {
 		result.swapchain_maintenance1_supported = scheduler->swapchain_maintenance1_enabled;
 		result.fifo_latest_ready_supported = fifo_latest_ready_supported;
 		result.present_id_supported = false;
+#if defined(_WIN32)
+		if (result.exclusive) {
+			auto const acquired = static_cast<vk::Result>(
+			    scheduler->dispatcher->vkAcquireFullScreenExclusiveModeEXT(*scheduler->device, native)
+			);
+			if (acquired != vk::Result::eSuccess) {
+				throw vk::SystemError(acquired, "Vulkan could not acquire exclusive fullscreen");
+			}
+		}
+#endif
 		return result;
 	}
 
@@ -2383,6 +2398,19 @@ namespace fyuu_rhi::execution {
 					    present->source >= resources.size()) {
 						throw std::invalid_argument("Vulkan presentation binding is invalid");
 					}
+					if (present->mode == PresentationMode::FullScreen) {
+#if defined(_WIN32)
+						if (!scheduler.dispatcher->vkAcquireFullScreenExclusiveModeEXT) {
+							throw std::invalid_argument(
+							    "Vulkan device does not support VK_EXT_full_screen_exclusive"
+							);
+						}
+#else
+						throw std::invalid_argument(
+						    "Vulkan exclusive fullscreen requires a Win32 presentation target"
+						);
+#endif
+					}
 					auto target = presentation_targets[present->target];
 					if (std::ranges::find(active_presentation_targets, target) !=
 					    active_presentation_targets.end()) {
@@ -2745,45 +2773,92 @@ namespace fyuu_rhi::execution {
 					/// created earlier for queue-family capability discovery.
 					preparation.surface = presentation->cache.Get(preparation.target).surface;
 				}
-				auto [requested_mode, fifo_latest_ready_supported] = SelectPresentMode(
-				    context,
-				    preparation.surface,
-				    preparation.command.vertical_sync
+				bool const exclusive = preparation.command.mode == PresentationMode::FullScreen;
+				void const* fullscreen_info = nullptr;
+#if defined(_WIN32)
+				vk::SurfaceFullScreenExclusiveWin32InfoEXT fullscreen_monitor;
+				vk::SurfaceFullScreenExclusiveInfoEXT fullscreen_policy(
+				    exclusive ? vk::FullScreenExclusiveEXT::eApplicationControlled :
+				                vk::FullScreenExclusiveEXT::eDisallowed
 				);
+				if (scheduler.dispatcher->vkAcquireFullScreenExclusiveModeEXT) {
+					fullscreen_info = &fullscreen_policy;
+				}
+				if (exclusive) {
+					fullscreen_monitor.hmonitor = MonitorFromWindow(
+					    preparation.target,
+					    MONITOR_DEFAULTTONEAREST
+					);
+					if (!fullscreen_monitor.hmonitor) {
+						throw std::runtime_error("Vulkan fullscreen target has no monitor");
+					}
+					if (preparation.command.fullscreen_resolution &&
+					    ReadDisplayResolution(fullscreen_monitor.hmonitor) !=
+					        *preparation.command.fullscreen_resolution) {
+						throw std::invalid_argument(
+						    "The host must set the requested display resolution before Vulkan fullscreen"
+						);
+					}
+					fullscreen_policy.pNext = &fullscreen_monitor;
+				}
+				vk::PhysicalDeviceSurfaceInfo2KHR surface_info(*preparation.surface, fullscreen_info);
+#endif
+				auto const GetCapabilities = [&] {
+#if defined(_WIN32)
+					if (exclusive) {
+						auto const queried = scheduler.physical_device->getSurfaceCapabilities2KHR<
+						    vk::SurfaceCapabilities2KHR,
+						    vk::SurfaceCapabilitiesFullScreenExclusiveEXT>(
+						    surface_info,
+						    *scheduler.dispatcher
+						);
+						if (!queried.get<vk::SurfaceCapabilitiesFullScreenExclusiveEXT>()
+						         .fullScreenExclusiveSupported) {
+							throw std::runtime_error("Vulkan surface does not support exclusive fullscreen");
+						}
+						return queried.get<vk::SurfaceCapabilities2KHR>().surfaceCapabilities;
+					}
+#endif
+					return scheduler.physical_device->getSurfaceCapabilitiesKHR(
+					    *preparation.surface,
+					    *scheduler.dispatcher
+					);
+				};
+				auto capabilities = GetCapabilities();
+				auto const modes =
+#if defined(_WIN32)
+				    exclusive ? scheduler.physical_device->getSurfacePresentModes2EXT(
+				                    surface_info,
+				                    *scheduler.dispatcher
+				                ) :
+#endif
+				                scheduler.physical_device->getSurfacePresentModesKHR(
+				                    *preparation.surface,
+				                    *scheduler.dispatcher
+				                );
+				auto [requested_mode, fifo_latest_ready_supported] =
+				    SelectPresentMode(context, modes, preparation.command.vertical_sync);
 				bool recreate = !presentation->cache.Contains(preparation.target);
 				PresentationContext::SwapChain const* previous = nullptr;
 				if (!recreate) {
 					auto& current = presentation->cache.Get(preparation.target);
 					previous = &current;
-					auto capabilities = scheduler.physical_device->getSurfaceCapabilitiesKHR(
-					    *preparation.surface,
-					    *scheduler.dispatcher
-					);
 					auto expected_extent = ResolveSwapchainExtent(capabilities, source);
-					recreate = current.out_of_date || current.present_family != family ||
+					recreate = current.out_of_date || current.exclusive != exclusive ||
+					    current.present_family != family ||
 					    current.format != source.format ||
 					    current.extent.width != expected_extent.width ||
 					    current.extent.height != expected_extent.height ||
 					    current.buffer_count != preparation.command.buffer_count ||
 					    current.present_mode != requested_mode;
 				}
-				if (recreate) {
-					auto replacement = CreateSwapChain(
-					    context,
-					    preparation.surface,
-					    source,
-					    family,
-					    preparation.command.buffer_count,
-					    requested_mode,
-					    fifo_latest_ready_supported,
-					    previous
-					);
-					if (previous) {
-						if (previous->swapchain_maintenance1_supported) {
+				auto const ReplaceSwapChain = [&](PresentationContext::SwapChain const* retired) {
+					if (retired) {
+						if (retired->swapchain_maintenance1_supported) {
 							/// Present fences are per-frame WSI retirement points. Waiting all slots
 							/// makes replacement of the cached old swapchain safe without idling
 							/// unrelated device queues.
-							for (auto const& synchronization : previous->synchronization) {
+							for (auto const& synchronization : retired->synchronization) {
 								(void)scheduler.device->waitForFences(
 								    *synchronization.fence,
 								    true,
@@ -2797,8 +2872,43 @@ namespace fyuu_rhi::execution {
 							/// conservative boundary before destroying the retired swapchain.
 							scheduler.device->waitIdle(*scheduler.dispatcher);
 						}
+#if defined(_WIN32)
+						if (retired->exclusive) {
+							auto const released = static_cast<vk::Result>(
+							    scheduler.dispatcher->vkReleaseFullScreenExclusiveModeEXT(
+							        *scheduler.device,
+							        *retired->impl
+							    )
+							);
+							if (released != vk::Result::eSuccess) {
+								throw vk::SystemError(released, "Vulkan could not release exclusive fullscreen");
+							}
+						}
+#endif
 					}
-					presentation->cache.Put(preparation.target, std::move(replacement));
+					try {
+						presentation->cache.Put(
+						    preparation.target,
+						    CreateSwapChain(
+						        context,
+						        preparation.surface,
+						        capabilities,
+						        source,
+						        family,
+						        preparation.command,
+						        requested_mode,
+						        fifo_latest_ready_supported,
+						        fullscreen_info,
+						        retired
+						    )
+						);
+					} catch (...) {
+						presentation->cache.Erase(preparation.target);
+						throw;
+					}
+				};
+				if (recreate) {
+					ReplaceSwapChain(previous);
 				}
 				PresentationContext::SwapChain* swapchain = nullptr;
 				PresentationContext::BackBufferSynchronization* synchronization = nullptr;
@@ -2824,46 +2934,31 @@ namespace fyuu_rhi::execution {
 						    *scheduler.dispatcher
 						);
 					}
-					acquired = scheduler.device->acquireNextImageKHR(
-					    *swapchain->impl,
-					    (std::numeric_limits<std::uint64_t>::max)(),
-					    *synchronization->acquire_semaphore,
-					    swapchain->swapchain_maintenance1_supported ? nullptr :
-					                                                  *synchronization->fence,
-					    *scheduler.dispatcher
-					);
+					try {
+						acquired = scheduler.device->acquireNextImageKHR(
+						    *swapchain->impl,
+						    (std::numeric_limits<std::uint64_t>::max)(),
+						    *synchronization->acquire_semaphore,
+						    swapchain->swapchain_maintenance1_supported ? nullptr :
+						                                                  *synchronization->fence,
+						    *scheduler.dispatcher
+						);
+					} catch (...) {
+						swapchain->out_of_date = true;
+						throw;
+					}
 					if (acquired->result != vk::Result::eErrorOutOfDateKHR) {
 						break;
 					}
-					auto replacement = CreateSwapChain(
-					    context,
-					    preparation.surface,
-					    source,
-					    family,
-					    preparation.command.buffer_count,
-					    requested_mode,
-					    fifo_latest_ready_supported,
-					    swapchain
-					);
-					if (swapchain->swapchain_maintenance1_supported) {
-						for (auto const& frame : swapchain->synchronization) {
-							(void)scheduler.device->waitForFences(
-							    *frame.fence,
-							    true,
-							    (std::numeric_limits<std::uint64_t>::max)(),
-							    *scheduler.dispatcher
-							);
-						}
-					} else {
-						scheduler.device->waitIdle(*scheduler.dispatcher);
-					}
-					presentation->cache.Put(preparation.target, std::move(replacement));
+					capabilities = GetCapabilities();
+					ReplaceSwapChain(swapchain);
 				}
 				if (stop_token.stop_requested()) {
 					break;
 				}
 				if (acquired->result != vk::Result::eSuccess &&
 				    acquired->result != vk::Result::eSuboptimalKHR) {
+					swapchain->out_of_date = true;
 					throw vk::SystemError(
 					    acquired->result,
 					    "Vulkan acquireNextImageKHR failed"

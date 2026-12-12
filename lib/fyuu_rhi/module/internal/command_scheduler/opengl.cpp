@@ -39,6 +39,8 @@ module;
 #include <format>
 
 #include <stop_token>
+#elif defined(__linux__) && defined(__clang__)
+#include <variant>
 #endif // !defined(__cpp_lib_modules)
 #if !defined(__APPLE__)
 #include <glad/glad.h>
@@ -47,8 +49,13 @@ module;
 #include <boost/scope/defer.hpp>
 #include <glad/glad_wgl.h>
 #elif defined(__linux__) && !defined(__ANDROID__)
+#include <boost/scope/scope_fail.hpp>
+#include <boost/scope/unique_resource.hpp>
 #include <glad/glad_egl.h>
 #include <glad/glad_glx.h>
+#include <xf86drmMode.h>
+#undef Always
+#undef None
 #elif defined(__ANDROID__)
 #include <glad/glad_egl.h>
 #endif
@@ -701,7 +708,7 @@ namespace {
 		EGLContext context = EGL_NO_CONTEXT;
 #elif defined(__linux__)
 		GLXContext glx_context = nullptr;
-		EGLContext egl_context = EGL_NO_CONTEXT;
+		std::optional<opengl::EGLThreadContext> egl_context;
 #endif
 	};
 
@@ -811,7 +818,7 @@ namespace {
 		if (auto glx_reference = opengl::AsGLX(scheduler->m_instance)) {
 			auto const& glx = *glx_reference;
 			constexpr int attributes[] =
-			    {GLX_CONTEXT_MAJOR_VERSION_ARB, 4, GLX_CONTEXT_MINOR_VERSION_ARB, 3, None};
+			    {GLX_CONTEXT_MAJOR_VERSION_ARB, 4, GLX_CONTEXT_MINOR_VERSION_ARB, 3, 0};
 			handles.glx_context = glXCreateContextAttribsARB(
 			    glx.display.get(),
 			    glx.config,
@@ -828,21 +835,12 @@ namespace {
 				throw std::runtime_error("OpenGL: glXMakeCurrent failed for scheduler context");
 			}
 		} else {
-			auto const& egl = *opengl::AsEGL(scheduler->m_instance);
-			handles.egl_context =
-			    eglCreateContext(egl.display.get(), egl.config, egl.context.get(), nullptr);
-			if (handles.egl_context == EGL_NO_CONTEXT) {
-				throw std::runtime_error("OpenGL: eglCreateContext failed for scheduler");
-			}
+			auto const* egl = opengl::AsEGL(scheduler->m_instance);
+			auto& context = handles.egl_context.emplace(opengl::CreateEGLThreadContext(egl));
 			if (!eglMakeCurrent(
-			        egl.display.get(),
-			        egl.surface.get(),
-			        egl.surface.get(),
-			        handles.egl_context
+			        egl->display.get(), context.surface.get(), context.surface.get(), context.context.get()
 			    )) {
-				eglDestroyContext(egl.display.get(), handles.egl_context);
-				handles.egl_context = EGL_NO_CONTEXT;
-				throw std::runtime_error("OpenGL: eglMakeCurrent failed for scheduler context");
+				opengl::ThrowEGL("eglMakeCurrent for the OpenGL scheduler");
 			}
 		}
 #endif
@@ -878,15 +876,11 @@ namespace {
 			}
 		} else {
 			auto const& egl = *opengl::AsEGL(scheduler->m_instance);
+			auto const& context = *handles.egl_context;
 			if (!eglMakeCurrent(
-			        egl.display.get(),
-			        egl.surface.get(),
-			        egl.surface.get(),
-			        handles.egl_context
+			        egl.display.get(), context.surface.get(), context.surface.get(), context.context.get()
 			    )) {
-				throw std::runtime_error(
-				    "OpenGL: eglMakeCurrent failed restoring scheduler context"
-				);
+				opengl::ThrowEGL("eglMakeCurrent restoring the OpenGL scheduler context");
 			}
 		}
 #endif
@@ -922,23 +916,19 @@ namespace {
 		if (auto glx_reference = opengl::AsGLX(scheduler->m_instance)) {
 			auto const& glx = *glx_reference;
 			if (handles.glx_context) {
-				glXMakeCurrent(glx.display.get(), None, nullptr);
+				glXMakeCurrent(glx.display.get(), GLXDrawable{}, nullptr);
 				glXDestroyContext(glx.display.get(), handles.glx_context);
 				handles.glx_context = nullptr;
-			}
-		} else {
-			auto const& egl = *opengl::AsEGL(scheduler->m_instance);
-			if (handles.egl_context != EGL_NO_CONTEXT) {
-				eglMakeCurrent(egl.display.get(), EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
-				eglDestroyContext(egl.display.get(), handles.egl_context);
-				handles.egl_context = EGL_NO_CONTEXT;
 			}
 		}
 #endif
 	}
 
-	void SetSwapInterval(opengl::GLInstance const* instance, bool vertical_sync) {
+	using PresentTarget = opengl::CommandSchedulerContext::PresentTarget;
+
+	void SetSwapInterval(opengl::GLInstance const* instance, PresentTarget const& target, bool vertical_sync) {
 		(void)instance;
+		(void)target;
 		(void)vertical_sync;
 #if defined(_WIN32)
 		using SwapIntervalProc = BOOL(APIENTRY*)(int);
@@ -956,12 +946,17 @@ namespace {
 			return;
 		}
 		auto const& egl = *egl_reference;
+		auto const layer = target.egl_drawable->get().layer;
+		if (layer != EGL_NO_OUTPUT_LAYER_EXT) {
+			if (!eglOutputLayerAttribEXT(egl.display.get(), layer, EGL_SWAP_INTERVAL_EXT, vertical_sync ? 1 : 0)) {
+				opengl::ThrowEGL("eglOutputLayerAttribEXT(EGL_SWAP_INTERVAL_EXT)");
+			}
+			return;
+		}
 #endif
 		eglSwapInterval(egl.display.get(), vertical_sync ? 1 : 0);
 #endif
 	}
-
-	using PresentTarget = opengl::CommandSchedulerContext::PresentTarget;
 
 	/// Restores the render context's drawable on scope exit. Present switches the
 	/// context to a target window's HDC/surface; without this guard an exception
@@ -979,13 +974,66 @@ namespace {
 		}
 	};
 
+#if defined(__linux__) && !defined(__ANDROID__)
+	opengl::ManagedEGLPresentationDrawable CreateDrmDrawable(
+	    opengl::EGL const* egl,
+	    DrmPlatformHandle const& target,
+	    std::optional<FullScreenResolution> resolution
+	) {
+		std::unique_ptr<drmModeCrtc, decltype(&drmModeFreeCrtc)> crtc{
+		    drmModeGetCrtc(egl->drm_file->get(), target.crtc_id), drmModeFreeCrtc
+		};
+		if (!crtc || !crtc->mode_valid) {
+			throw std::invalid_argument("EGL direct display requires an active DRM CRTC mode");
+		}
+		FullScreenResolution const size{crtc->mode.hdisplay, crtc->mode.vdisplay};
+		if (resolution && *resolution != size) {
+			throw std::invalid_argument("The requested EGL fullscreen resolution must match the active DRM mode");
+		}
+
+		auto const display = egl->display.get();
+		EGLAttrib const filter[]{EGL_DRM_CRTC_EXT, static_cast<EGLAttrib>(target.crtc_id), EGL_NONE};
+		EGLOutputLayerEXT layer = EGL_NO_OUTPUT_LAYER_EXT;
+		EGLint layer_count = 0;
+		if (!eglGetOutputLayersEXT(display, filter, &layer, 1, &layer_count)) {
+			opengl::ThrowEGL("eglGetOutputLayersEXT");
+		}
+		if (layer_count == 0 || layer == EGL_NO_OUTPUT_LAYER_EXT) {
+			throw std::runtime_error("The DRM CRTC does not expose an EGL output layer");
+		}
+		EGLAttrib interval = 0;
+		if (!eglQueryOutputLayerAttribEXT(display, layer, EGL_SWAP_INTERVAL_EXT, &interval)) {
+			opengl::ThrowEGL("eglQueryOutputLayerAttribEXT(EGL_SWAP_INTERVAL_EXT)");
+		}
+		auto const stream = eglCreateStreamKHR(display, nullptr);
+		if (stream == EGL_NO_STREAM_KHR) {
+			opengl::ThrowEGL("eglCreateStreamKHR");
+		}
+		boost::scope::scope_fail DestroyStream{[display, stream] { (void)eglDestroyStreamKHR(display, stream); }};
+		if (!eglStreamConsumerOutputEXT(display, stream, layer)) {
+			opengl::ThrowEGL("eglStreamConsumerOutputEXT");
+		}
+		EGLint const attributes[]{EGL_WIDTH, crtc->mode.hdisplay, EGL_HEIGHT, crtc->mode.vdisplay, EGL_NONE};
+		auto const surface = eglCreateStreamProducerSurfaceKHR(display, egl->config, stream, attributes);
+		if (surface == EGL_NO_SURFACE) {
+			opengl::ThrowEGL("eglCreateStreamProducerSurfaceKHR");
+		}
+		return opengl::ManagedEGLPresentationDrawable{
+		    opengl::EGLPresentationDrawable{surface, stream, layer, interval},
+		    opengl::EGLPresentationDrawableDeleter{display}
+		};
+	}
+#endif // defined(__linux__) && !defined(__ANDROID__)
+
 	/// Finds or creates the presentable drawable for a platform handle. A GL context
 	/// can be made current on any drawable sharing its pixel format, so the render
 	/// context is reused and each window only needs its own HDC/surface.
 	PresentTarget& AcquirePresentTarget(
 	    opengl::CommandSchedulerContext* scheduler,
-	    PlatformHandle const& handle
+	    PlatformHandle const& handle,
+	    std::optional<FullScreenResolution> resolution
 	) {
+		(void)resolution;
 		auto found = std::ranges::find(scheduler->m_present_targets, handle, &PresentTarget::handle);
 		if (found != scheduler->m_present_targets.end()) {
 			std::rotate(found, found + 1u, scheduler->m_present_targets.end());
@@ -1052,17 +1100,21 @@ namespace {
 			throw std::runtime_error("OpenGL present: eglCreateWindowSurface failed");
 		}
 #elif defined(__linux__)
-		if (auto egl_reference = opengl::AsEGL(scheduler->m_instance)) {
-			auto const& egl = *egl_reference;
-			auto const& wayland = std::get<WaylandPlatformHandle>(handle);
-			target.surface = eglCreateWindowSurface(
-			    egl.display.get(),
-			    egl.config,
-			    reinterpret_cast<EGLNativeWindowType>(wayland.surface),
-			    nullptr
-			);
-			if (target.surface == EGL_NO_SURFACE) {
-				throw std::runtime_error("OpenGL present: eglCreateWindowSurface failed");
+		if (auto const* egl = opengl::AsEGL(scheduler->m_instance)) {
+			if (auto const* drm = std::get_if<DrmPlatformHandle>(&handle)) {
+				target.egl_drawable.emplace(CreateDrmDrawable(egl, *drm, resolution));
+			} else {
+				auto const& wayland = std::get<WaylandPlatformHandle>(handle);
+				auto const display = egl->display.get();
+				auto const surface = eglCreateWindowSurface(
+				    display, egl->config, reinterpret_cast<EGLNativeWindowType>(wayland.surface), nullptr
+				);
+				if (surface == EGL_NO_SURFACE) {
+					opengl::ThrowEGL("eglCreateWindowSurface");
+				}
+				target.egl_drawable.emplace(
+				    opengl::EGLPresentationDrawable{surface}, opengl::EGLPresentationDrawableDeleter{display}
+				);
 			}
 		}
 		// GLX presents directly on the X11 window drawable; nothing to create.
@@ -1102,13 +1154,11 @@ namespace {
 			}
 		} else {
 			auto const& egl = *opengl::AsEGL(scheduler->m_instance);
+			auto const surface = target.egl_drawable->get().surface;
 			if (!eglMakeCurrent(
-			        egl.display.get(),
-			        target.surface,
-			        target.surface,
-			        handles.egl_context
+			        egl.display.get(), surface, surface, handles.egl_context->context.get()
 			    )) {
-				throw std::runtime_error("OpenGL present: eglMakeCurrent on target failed");
+				opengl::ThrowEGL("eglMakeCurrent for the OpenGL presentation target");
 			}
 		}
 #endif
@@ -1127,7 +1177,9 @@ namespace {
 			glXSwapBuffers(glx.display.get(), x11.window);
 		} else {
 			auto const& egl = *opengl::AsEGL(instance);
-			eglSwapBuffers(egl.display.get(), target.surface);
+			if (!eglSwapBuffers(egl.display.get(), target.egl_drawable->get().surface)) {
+				opengl::ThrowEGL("eglSwapBuffers");
+			}
 		}
 #endif
 	}
@@ -1158,14 +1210,18 @@ namespace {
 			return {static_cast<GLsizei>(width), static_cast<GLsizei>(height)};
 		}
 		auto const& egl = *opengl::AsEGL(instance);
+		auto const surface = target.egl_drawable->get().surface;
 		EGLint width = 0;
 		EGLint height = 0;
-		eglQuerySurface(egl.display.get(), target.surface, EGL_WIDTH, &width);
-		eglQuerySurface(egl.display.get(), target.surface, EGL_HEIGHT, &height);
+		if (!eglQuerySurface(egl.display.get(), surface, EGL_WIDTH, &width) ||
+		    !eglQuerySurface(egl.display.get(), surface, EGL_HEIGHT, &height)) {
+			opengl::ThrowEGL("eglQuerySurface");
+		}
 		return {width, height};
 #endif
 	}
 
+#if defined(_WIN32) || defined(__ANDROID__)
 	/** @brief Releases an idle drawable while the scheduler's own drawable is current. */
 	void DestroyPresentTarget(
 	    opengl::CommandSchedulerContext* scheduler,
@@ -1182,14 +1238,9 @@ namespace {
 			    target->surface
 			);
 		}
-#elif defined(__linux__)
-		if (auto egl = opengl::AsEGL(scheduler->m_instance)) {
-			if (target->surface != EGL_NO_SURFACE) {
-				eglDestroySurface((*egl)->display.get(), target->surface);
-			}
-		}
 #endif // platform
 	}
+#endif // defined(_WIN32) || defined(__ANDROID__)
 
 	/** @brief Trims least-recently-used targets only after all submitted work has retired. */
 	void TrimPresentTargets(opengl::CommandSchedulerContext* scheduler) {
@@ -1198,7 +1249,9 @@ namespace {
 		}
 		auto limit = fyuu_rhi::details::WorkingSetRetentionLimit(scheduler->m_present_target_demand);
 		while (scheduler->m_present_targets.size() > limit) {
+#if defined(_WIN32) || defined(__ANDROID__)
 			DestroyPresentTarget(scheduler, &scheduler->m_present_targets.front());
+#endif
 			scheduler->m_present_targets.erase(scheduler->m_present_targets.begin());
 		}
 	}
@@ -1212,9 +1265,11 @@ namespace {
 			glDeleteFramebuffers(1u, &scheduler->m_present_read_framebuffer);
 			scheduler->m_present_read_framebuffer = 0u;
 		}
+#if defined(_WIN32) || defined(__ANDROID__)
 		std::ranges::for_each(scheduler->m_present_targets, [scheduler](auto const& target) {
 			DestroyPresentTarget(scheduler, &target);
 		});
+#endif
 		scheduler->m_present_targets.clear();
 	}
 
@@ -2395,14 +2450,27 @@ namespace fyuu_rhi::opengl {
 			if (value.target >= submission.presentation_targets.size()) {
 				throw std::invalid_argument("OpenGL present target index is out of range");
 			}
-			auto& target =
-			    AcquirePresentTarget(scheduler, submission.presentation_targets[value.target]);
+			auto& target = AcquirePresentTarget(
+			    scheduler, submission.presentation_targets[value.target], value.fullscreen_resolution
+			);
+#if defined(__linux__) && !defined(__ANDROID__)
+			boost::scope::scope_fail DropFailedDrmTarget{[&] {
+				if (std::holds_alternative<DrmPlatformHandle>(target.handle)) {
+					scheduler->m_present_targets.pop_back();
+				}
+			}};
+#endif
 			// Present on the target window's own drawable, then restore the render
 			// context. FBOs/textures stay valid across drawables of one context.
 			// The guard restores the render drawable even if blit/swap throws.
 			MakeCurrentTarget(scheduler, target, handles);
 			ContextRestore restore{scheduler, handles};
 			auto [width, height] = TargetFramebufferSize(instance, target);
+			if (value.fullscreen_resolution &&
+			    *value.fullscreen_resolution != FullScreenResolution{
+			        static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(height)}) {
+				throw std::invalid_argument("The requested EGL fullscreen resolution must match the active DRM mode");
+			}
 			// One read framebuffer is reused for the lifetime of the context instead of a
 			// create/destroy pair per present. The GL thread is the only thread that touches it.
 			if (scheduler->m_present_read_framebuffer == 0u) {
@@ -2460,7 +2528,7 @@ namespace fyuu_rhi::opengl {
 			    GL_LINEAR
 			);
 			glBindFramebuffer(GL_FRAMEBUFFER, 0u);
-			SetSwapInterval(instance, value.vertical_sync);
+			SetSwapInterval(instance, target, value.vertical_sync);
 			// Wait for the blit before presenting: the blit runs on this window context and
 			// SwapBuffers presents whatever is in the back buffer, so swapping an incomplete
 			// blit would flash partial frames. GL also does not order commands across contexts
@@ -2698,6 +2766,22 @@ namespace fyuu_rhi::execution {
 						throw std::invalid_argument("OpenGL presentation binding is invalid");
 					}
 					auto target = presentation_targets[present->target];
+#if defined(__linux__) && !defined(__ANDROID__)
+					auto const* drm = std::get_if<DrmPlatformHandle>(&target);
+					auto const* egl = opengl::AsEGL(context->m_instance);
+					bool const direct_display = egl && egl->drm_file.has_value();
+					if (direct_display && (!drm || drm->crtc_id == 0u ||
+					                       present->mode != PresentationMode::FullScreen)) {
+						throw std::invalid_argument("EGL direct display requires FullScreen and a DRM CRTC target");
+					}
+					if (!direct_display && (drm || present->mode == PresentationMode::FullScreen)) {
+						throw std::invalid_argument("OpenGL exclusive fullscreen requires an EGL DRM instance");
+					}
+#else
+					if (present->mode == PresentationMode::FullScreen) {
+						throw std::invalid_argument("OpenGL presentation does not support exclusive fullscreen");
+					}
+#endif
 					if (std::ranges::find(active_targets, target) != active_targets.end()) {
 						throw std::invalid_argument(
 						    "OpenGL execution cannot present one target more than once"

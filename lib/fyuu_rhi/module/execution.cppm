@@ -54,7 +54,8 @@ module;
 #include <android/native_window.h>
 #elif defined(__linux__)
 #include <X11/Xlib.h>
-#include <wayland-client-core.h>
+#include <wayland-client.h>
+#undef None
 #elif defined(__APPLE__)
 #include <QuartzCore/CAMetalLayer.hpp>
 #endif // defined(_WIN32)
@@ -595,9 +596,35 @@ export namespace fyuu_rhi::execution {
 
 	/**
 	 * \~english
-	 * Presents a registered texture to a registered native-window target.
+	 * @brief Presentation mode for a native target.
 	 * \~chinese
-	 * 将已注册的纹理呈现到已注册的原生窗口目标。
+	 * @brief 原生目标的呈现模式。
+	 * \~
+	 */
+	enum class PresentationMode : std::uint8_t {
+		Windowed,
+		FullScreenWindowed,
+		FullScreen
+	};
+
+	/** @brief Physical display resolution in pixels. */
+	struct FullScreenResolution {
+		std::uint32_t width;
+		std::uint32_t height;
+
+		bool operator==(FullScreenResolution const&) const = default;
+	};
+
+	/**
+	 * \~english
+	 * Presents a registered texture to a registered native target.
+	 * @note The host configures the window for FullScreenWindowed. Retire earlier
+	 * presents to the same target before changing its mode.
+	 * FullScreen requires backend support for exclusive presentation.
+	 * \~chinese
+	 * 将已注册的纹理呈现到已注册的原生目标。
+	 * @note FullScreenWindowed 由宿主配置窗口。切换模式前须等同一目标的在途呈现完成。
+	 * FullScreen 要求后端支持独占呈现。
 	 * \~
 	 */
 	struct Present {
@@ -605,6 +632,9 @@ export namespace fyuu_rhi::execution {
 		std::size_t target = 0u;
 		std::uint32_t buffer_count = 3u;
 		bool vertical_sync = true;
+		PresentationMode mode = PresentationMode::Windowed;
+		/** @brief Exact display size for FullScreen. An empty value uses the current display mode. */
+		std::optional<FullScreenResolution> fullscreen_resolution;
 	};
 
 	/**
@@ -1479,6 +1509,19 @@ export namespace fyuu_rhi::execution {
 				if (command.buffer_count == 0u) {
 					throw std::invalid_argument("Present buffer count must not be zero");
 				}
+				if (command.mode != PresentationMode::Windowed &&
+				    command.mode != PresentationMode::FullScreenWindowed &&
+				    command.mode != PresentationMode::FullScreen) {
+					throw std::invalid_argument("Present mode is invalid");
+				}
+				if (command.fullscreen_resolution &&
+				    (command.mode != PresentationMode::FullScreen ||
+				     command.fullscreen_resolution->width == 0u ||
+				     command.fullscreen_resolution->height == 0u)) {
+					throw std::invalid_argument(
+					    "Present resolution requires FullScreen and nonzero pixel dimensions"
+					);
+				}
 				ValidateAccess(
 				    node,
 				    command.source,
@@ -2081,14 +2124,25 @@ export namespace fyuu_rhi::execution {
 	struct X11PlatformHandle {
 		Display* display;
 		Window window;
+
+		bool operator==(X11PlatformHandle const&) const = default;
 	};
 
 	struct WaylandPlatformHandle {
 		wl_display* display;
 		wl_surface* surface;
+
+		bool operator==(WaylandPlatformHandle const&) const = default;
 	};
 
-	using PlatformHandle = std::variant<X11PlatformHandle, WaylandPlatformHandle>;
+	/** @brief An active DRM CRTC on the device selected by InstanceDescriptor::egl_drm_master_fd. */
+	struct DrmPlatformHandle {
+		std::uint32_t crtc_id;
+
+		bool operator==(DrmPlatformHandle const&) const = default;
+	};
+
+	using PlatformHandle = std::variant<X11PlatformHandle, WaylandPlatformHandle, DrmPlatformHandle>;
 #elif defined(__APPLE__)
 	using PlatformHandle = CA::MetalLayer*;
 #endif // defined(_WIN32)

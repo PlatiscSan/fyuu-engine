@@ -1,7 +1,7 @@
 find_package(SDL3 CONFIG REQUIRED)
 find_package(CLI11 CONFIG REQUIRED)
 find_package(Boost CONFIG REQUIRED COMPONENTS scope)
-find_package(nlohmann_json CONFIG REQUIRED)
+find_package(yaml-cpp CONFIG REQUIRED)
 find_package(Stb REQUIRED)
 
 include("${PROJECT_ROOT_DIR}/cmake/collect_sources.cmake")
@@ -27,8 +27,12 @@ target_sources(FyuuGBC
         ${gbc_internal_modules}
 )
 target_link_libraries(FyuuGBC
-    PRIVATE FyuuEngine SDL3::SDL3 CLI11::CLI11 Boost::scope nlohmann_json::nlohmann_json)
+    PRIVATE FyuuEngine SDL3::SDL3 CLI11::CLI11 Boost::scope yaml-cpp::yaml-cpp)
 target_include_directories(FyuuGBC SYSTEM PRIVATE ${Stb_INCLUDE_DIR})
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    find_package(X11 REQUIRED)
+    target_link_libraries(FyuuGBC PRIVATE X11::X11)
+endif()
 add_custom_command(TARGET FyuuGBC POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory
         "${CMAKE_CURRENT_SOURCE_DIR}/assets"

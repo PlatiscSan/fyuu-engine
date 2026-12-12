@@ -101,7 +101,13 @@ namespace fyuu_rhi {
 			    .mesh_shader = mesh,
 			    .task_shader = mesh,
 			    .ray_tracing_pipeline = false,
-			    .acceleration_structure = false
+			    .acceleration_structure = false,
+#if defined(__linux__) && !defined(__ANDROID__)
+			    .full_screen = [&] {
+				    auto const* egl = opengl::AsEGL(physical_device->instance);
+				    return egl && egl->drm_file.has_value();
+			    }()
+#endif
 			};
 		}
 	};

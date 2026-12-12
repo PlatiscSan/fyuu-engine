@@ -319,8 +319,7 @@ namespace {
 	    std::shared_ptr<QueueContext> const& queue,
 	    HWND target,
 	    fyuu_rhi::d3d12::Resource const& source,
-	    std::uint32_t buffer_count,
-	    bool vertical_sync
+	    Present const& command
 	);
 
 	D3D12_RECT NativeRect(RenderArea const& area) noexcept {
@@ -1183,33 +1182,64 @@ namespace {
 		ThrowIfFailed(factory->MakeWindowAssociation(window, DXGI_MWA_NO_ALT_ENTER));
 
 		QueueContext::PresentationContext::SwapChain result;
-		result.tearing_supported = tearing_supported;
-		ThrowIfFailed(base.As(&result.impl));
-		result.back_buffers.resize(buffer_count);
+		result.m_tearing_supported = tearing_supported;
+		ThrowIfFailed(base.As(&result.m_impl));
+		result.m_back_buffers.resize(buffer_count);
 		for (UINT index = 0u; index < buffer_count; ++index) {
 			ThrowIfFailed(
-			    result.impl->GetBuffer(index, IID_PPV_ARGS(&result.back_buffers[index].resource))
+			    result.m_impl->GetBuffer(index, IID_PPV_ARGS(&result.m_back_buffers[index].resource))
 			);
-			result.back_buffers[index].fence_value = 0u;
+			result.m_back_buffers[index].fence_value = 0u;
 		}
 		return result;
 	}
 
-	void ValidateSwapChain(
+	/** @brief Applies DXGI exclusive ownership and rebuilds buffers after a transition. */
+	void ConfigureSwapChain(
 	    std::shared_ptr<QueueContext> const& queue,
 	    QueueContext::PresentationContext::SwapChain& swapchain,
 	    fyuu_rhi::d3d12::Resource const& source,
-	    std::uint32_t buffer_count
+	    Present const& command
 	) {
 		DXGI_SWAP_CHAIN_DESC1 swapchain_desc{};
-		ThrowIfFailed(swapchain.impl->GetDesc1(&swapchain_desc));
+		ThrowIfFailed(swapchain.m_impl->GetDesc1(&swapchain_desc));
+		BOOL fullscreen = FALSE;
+		ThrowIfFailed(swapchain.m_impl->GetFullscreenState(&fullscreen, nullptr));
+		bool const exclusive = command.mode == PresentationMode::FullScreen;
+		bool const fullscreen_changed = (fullscreen != FALSE) != exclusive;
+		auto const swapchain_flags = command.fullscreen_resolution ?
+		    swapchain_desc.Flags | DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH :
+		    swapchain_desc.Flags & ~DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH;
 		auto source_desc = source.allocation->GetResource()->GetDesc();
-		if (swapchain_desc.Width != source_desc.Width ||
+		std::optional<DXGI_MODE_DESC> target_mode;
+		Microsoft::WRL::ComPtr<IDXGIOutput> output;
+		if (command.fullscreen_resolution) {
+			ThrowIfFailed(swapchain.m_impl->GetContainingOutput(&output));
+			DXGI_OUTPUT_DESC target{};
+			ThrowIfFailed(output->GetDesc(&target));
+			auto const requested = *command.fullscreen_resolution;
+			if (fullscreen_changed || ReadDisplayResolution(target.Monitor) != requested) {
+				DXGI_MODE_DESC const desired{
+				    .Width = requested.width,
+				    .Height = requested.height,
+				    .Format = swapchain_desc.Format
+				};
+				DXGI_MODE_DESC matched{};
+				ThrowIfFailed(output->FindClosestMatchingMode(&desired, &matched, nullptr));
+				if (matched.Width != requested.width || matched.Height != requested.height) {
+					throw std::invalid_argument("DXGI output does not support the requested fullscreen resolution");
+				}
+				target_mode = matched;
+			}
+		}
+		if (fullscreen_changed || target_mode || swapchain_flags != swapchain_desc.Flags ||
+		    swapchain.m_back_buffers.empty() ||
+		    swapchain_desc.Width != source_desc.Width ||
 		    swapchain_desc.Height != source_desc.Height ||
 		    swapchain_desc.Format != PresentationFormat(source_desc.Format) ||
-		    swapchain_desc.BufferCount != buffer_count) {
+		    swapchain_desc.BufferCount != command.buffer_count) {
 			std::uint64_t reusable_after = 0u;
-			for (auto const& back_buffer : swapchain.back_buffers) {
+			for (auto const& back_buffer : swapchain.m_back_buffers) {
 				if (back_buffer.fence_value > reusable_after) {
 					reusable_after = back_buffer.fence_value;
 				}
@@ -1217,22 +1247,50 @@ namespace {
 			if (reusable_after != 0u) {
 				WaitForFence(queue->fence, reusable_after);
 			}
-			swapchain.back_buffers.clear();
-			ThrowIfFailed(swapchain.impl->ResizeBuffers(
-			    buffer_count,
+			swapchain.m_back_buffers.clear();
+			if (target_mode && (swapchain_desc.Flags & DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH) == 0u) {
+				ThrowIfFailed(swapchain.m_impl->ResizeBuffers(
+				    0u,
+				    swapchain_desc.Width,
+				    swapchain_desc.Height,
+				    DXGI_FORMAT_UNKNOWN,
+				    swapchain_flags
+				));
+			}
+			if (fullscreen_changed) {
+				auto const result = swapchain.m_impl->SetFullscreenState(
+				    exclusive ? TRUE : FALSE,
+				    exclusive ? output.Get() : nullptr
+				);
+				ThrowIfFailed(result);
+				ThrowIfFailed(swapchain.m_impl->GetFullscreenState(&fullscreen, nullptr));
+				if ((fullscreen != FALSE) != exclusive) {
+					throw std::runtime_error("DXGI did not apply the requested fullscreen state");
+				}
+			}
+			if (target_mode) {
+				ThrowIfFailed(swapchain.m_impl->ResizeTarget(&*target_mode));
+				DXGI_OUTPUT_DESC target{};
+				ThrowIfFailed(output->GetDesc(&target));
+				if (ReadDisplayResolution(target.Monitor) != *command.fullscreen_resolution) {
+					throw std::runtime_error("DXGI did not apply the requested fullscreen resolution");
+				}
+			}
+			ThrowIfFailed(swapchain.m_impl->ResizeBuffers(
+			    command.buffer_count,
 			    static_cast<UINT>(source_desc.Width),
 			    source_desc.Height,
 			    PresentationFormat(source_desc.Format),
-			    swapchain.tearing_supported ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0u
+			    swapchain_flags
 			));
-			swapchain.back_buffers.resize(buffer_count);
-			for (UINT index = 0u; index < buffer_count; ++index) {
-				ThrowIfFailed(swapchain.impl->GetBuffer(
+			std::vector<QueueContext::PresentationContext::BackBuffer> back_buffers(command.buffer_count);
+			for (UINT index = 0u; index < command.buffer_count; ++index) {
+				ThrowIfFailed(swapchain.m_impl->GetBuffer(
 				    index,
-				    IID_PPV_ARGS(&swapchain.back_buffers[index].resource)
+				    IID_PPV_ARGS(&back_buffers[index].resource)
 				));
-				swapchain.back_buffers[index].fence_value = 0u;
 			}
+			swapchain.m_back_buffers = std::move(back_buffers);
 		}
 	}
 
@@ -1241,8 +1299,7 @@ namespace {
 	    std::shared_ptr<QueueContext> const& queue,
 	    HWND target,
 	    fyuu_rhi::d3d12::Resource const& source,
-	    std::uint32_t buffer_count,
-	    bool vertical_sync
+	    Present const& command
 	) {
 		if (!queue->presentation_context) {
 			throw std::invalid_argument("D3D12 presentation requires a graphics queue");
@@ -1254,23 +1311,25 @@ namespace {
 		if (!queue->presentation_context->cache.Contains(target)) {
 			queue->presentation_context->cache.Put(
 			    target,
-			    CreateSwapChain(queue, target, source, buffer_count)
+			    CreateSwapChain(queue, target, source, command.buffer_count)
 			);
 		}
 		auto& swapchain = queue->presentation_context->cache.Get(target);
-		ValidateSwapChain(queue, swapchain, source, buffer_count);
-		auto frame_index = swapchain.impl->GetCurrentBackBufferIndex();
-		if (frame_index >= swapchain.back_buffers.size()) {
+		ConfigureSwapChain(queue, swapchain, source, command);
+		auto frame_index = swapchain.m_impl->GetCurrentBackBufferIndex();
+		if (frame_index >= swapchain.m_back_buffers.size()) {
 			throw std::runtime_error("D3D12 swapchain returned an invalid frame index");
 		}
-		auto& frame = swapchain.back_buffers[frame_index];
+		auto& frame = swapchain.m_back_buffers[frame_index];
 		result = {
 		    .target = target,
-		    .swapchain = swapchain.impl,
+		    .source = command.source,
+		    .swapchain = swapchain.m_impl,
 		    .back_buffer = frame.resource,
 		    .frame_index = frame_index,
-		    .vertical_sync = vertical_sync,
-		    .tearing_supported = swapchain.tearing_supported
+		    .vertical_sync = command.vertical_sync,
+		    .tearing_supported =
+		        swapchain.m_tearing_supported && command.mode != PresentationMode::FullScreen
 		};
 		reusable_after = frame.fence_value;
 		presentation_lock.unlock();
@@ -1572,9 +1631,9 @@ namespace fyuu_rhi::execution {
 							continue;
 						}
 						auto& cached = cache.Get(presentation.target);
-						if (cached.impl.Get() == presentation.swapchain.Get() &&
-						    presentation.frame_index < cached.back_buffers.size()) {
-							cached.back_buffers[presentation.frame_index].fence_value =
+						if (cached.m_impl.Get() == presentation.swapchain.Get() &&
+						    presentation.frame_index < cached.m_back_buffers.size()) {
+							cached.m_back_buffers[presentation.frame_index].fence_value =
 							    batch.presentation_fence;
 						}
 					}
@@ -1869,10 +1928,8 @@ namespace fyuu_rhi::execution {
 					    queue->second,
 					    target,
 					    resources[present->source].get(),
-					    present->buffer_count,
-					    present->vertical_sync
+					    *present
 					);
-					presentation.source = present->source;
 					prepared[index].presentations.emplace_back(std::move(presentation));
 				}
 			}
