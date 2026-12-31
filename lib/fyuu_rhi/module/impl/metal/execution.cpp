@@ -899,6 +899,10 @@ namespace {
 			std::size_t node{};
 			NS::SharedPtr<MTL::Event> event;
 		};
+		/**
+		 * @brief Each queue signals its own event so a fast transfer cannot satisfy
+		 * a wait for a draw. The same events cover every round of recording.
+		 */
 		std::array<Cursor, 3> queues{};
 		std::size_t total = 0;
 		for (std::size_t i = 0; i < batches.size(); ++i) {
@@ -926,7 +930,7 @@ namespace {
 				}
 			}
 		}
-		/// @brief Each completion owns one slot. Only failed buffers survive until notification.
+		/// @brief Callbacks can finish out of order. Each stores errors in its own submission slot.
 		__block std::vector<NS::SharedPtr<MTL::CommandBuffer>> failures(total);
 		auto group = dispatch_group_create();
 		boost::scope::scope_exit release{[group]() noexcept {
@@ -1020,7 +1024,7 @@ namespace {
 				}
 			}
 		} catch (...) {
-			/// @brief Keep graph bindings alive until previously committed work has retired.
+			/// @brief Earlier commands may still use the graph. The error callback can release it.
 			auto error = std::current_exception();
 			dispatch_group_notify(group, target, ^{
 			  op->SetError(error);
@@ -1029,6 +1033,7 @@ namespace {
 		}
 		auto device = scheduler;
 		auto output = readback;
+		/// @brief Once every queue has finished, read the result and notify the receiver once.
 		dispatch_group_notify(group, target, ^{
 		  try {
 			  auto pool = NS::TransferPtr(NS::AutoreleasePool::alloc()->init());

@@ -1,61 +1,13 @@
 /**
-@mainpage FyuuRHI Object Guide
+@mainpage Drawing a frame with FyuuRHI
 
 @tableofcontents
 
-FyuuRHI objects are created in this direction:
+In HelloCompute, a shader calculates the color of each pixel in a fractal. It writes those colors into a texture. A second command reads the texture to display it in a window. This guide follows the objects you use to put those steps together.
 
-@code
-Instance -> Instance::PhysicalDevice -> LogicalDevice
-                              |- Resource -> View
-                              |- Sampler
-                              |- Pipeline -> ResourceGroupBuilder -> ResourceGroup
-                              `- CommandScheduler -> CommandGraphBuilder
-                                                   -> CommandGraphOperation
-@endcode
+@section instance Choose a backend
 
-Resource, View and Sampler are move-only handles. A resource group shares their
-native handles. Never mix objects created by different Backend values or different
-LogicalDevice objects. Registering an object on CommandGraphBuilder retains its
-native handles through graph construction and operation execution.
-
-@section context Context and diagnostics
-
-Each fyuu_rhi::Instance is created with an fyuu_rhi::InstanceDescriptor.
-Application and engine names and versions become backend metadata, and the
-descriptor also carries the cache root and the instance sinks. The application
-owns each fyuu_rhi::log::Sink and must support synchronous callbacks from
-recording and completion threads.
-
-By design, destroying or overwriting an Instance leaves its sinks bound.
-Logical device errors can still generate instance diagnostics. To unbind the
-sinks early, call `instance.RebindSinks({})` while the handle is valid.
-Otherwise, keep them alive until the backend instance is destroyed.
-
-@code
-fyuu_rhi::log::Sink* sinks[] = { &sink };
-auto instance = fyuu_rhi::Instance{
-    fyuu_rhi::Backend::Vulkan,
-    fyuu_rhi::InstanceDescriptor{
-        .application_name = "Application",
-        .application_version = { 0u, 1u, 0u, 0u },
-        .engine_name = "Engine",
-        .engine_version = { 0u, 1u, 0u, 0u },
-#if defined(__ANDROID__)
-        .cache_root = cache_root,
-#endif
-        .sinks = sinks
-    }
-};
-@endcode
-
-On Android, cache_root is a nonempty std::filesystem::path supplied by the host.
-
-@section instance Instance
-
-fyuu_rhi::EnumerateBackends returns the backends compiled into this build.
-Construct one fyuu_rhi::Instance per backend you use; the instance owns the
-backend and keeps the descriptor it was created with.
+Call fyuu_rhi::EnumerateBackends() to see which APIs your build includes. An instance lists the GPUs that one of those APIs can use. This example selects Vulkan. On macOS, choose `Backend::Metal` to use Metal directly.
 
 @code
 auto instance = fyuu_rhi::Instance{
@@ -67,121 +19,65 @@ auto physical_devices = instance.EnumeratePhysicalDevices(
 );
 @endcode
 
-- EnumeratePhysicalDevices() returns a vector of adapters. It preserves backend order
-  by default. BestPerformance ranks devices by type and then dedicated memory.
-  Optional capability requirements filter the vector. A preferred vendor ID places
-  matching adapters first.
-- ShareContextOnThisThread() makes the shared OpenGL context current on an
-  additional thread; it is a no-op for other backends.
-- Instance exposes no native API handle and requires no visitor.
+@section physical_device Pick a GPU
 
-@section physical_device PhysicalDevice
+By default the list follows the backend's order. `BestPerformance` ranks GPUs by type and then by dedicated memory. Pass `required` to filter by features or `preferred_vendor` to put one vendor first. Check for an empty list before selecting a device.
 
-fyuu_rhi::Instance::PhysicalDevice is a move-only adapter object. GetInfo() returns its
-name and class plus optional vendor ID, device ID, and dedicated-memory size.
-An empty optional means the backend cannot report the value. CreateLogicalDevice()
-establishes the ownership domain for all objects that will be used together.
+Use `GetInfo()` for the device name and memory size, and `GetCapabilities()` for optional features. An empty memory field means the backend could not report the size.
 
-@section logical_device LogicalDevice
+@section logical_device Create the objects for a frame
 
-fyuu_rhi::LogicalDevice is a move-only factory. It creates buffers, textures,
-immutable samplers, graphics and compute pipelines, and copyable command
-schedulers. Resources, views, samplers, pipelines, and resource groups from two
-logical devices cannot be placed in the same execution or bound to each other.
-
-@section resource Resource and creation flags
-
-fyuu_rhi::Resource is a move-only buffer or texture. Resource creation flags
-must declare every future use: memory visibility, copy directions, buffer roles,
-texture roles, dimension, allowed view types and aspects, sample count, and
-format. These flags are correctness requirements, not optimization hints.
+Once you pick a GPU, create a logical device on it. Use that device for the texture, the pipeline that runs the shader, and the scheduler that submits the work. This keeps the objects together even on a computer with several GPUs.
 
 @code
-fyuu_rhi::ResourceFlags flags;
-flags.Add(fyuu_rhi::ResourceFlagBits::HostVisible);
-flags.Add(fyuu_rhi::ResourceFlagBits::CopyDST);
-flags.Add(fyuu_rhi::ResourceFlagBits::UniformBuffer);
-auto buffer = device.CreateBuffer(4096u, flags);
+auto device = physical_devices.front().CreateLogicalDevice();
+auto scheduler = device.CreateScheduler();
 @endcode
 
-A texture normally selects exactly one dimension, format, sample count, memory
-policy, and the binding, attachment, or copy capabilities it needs.
+@section resource Choose where to store the data
 
-@section view View
+A buffer stores bytes. A texture stores pixels with a specific format. When you create either one, describe what you plan to do with it. For example, a buffer that the CPU fills with shader constants uses `HostVisible` for CPU access and `UniformBuffer` for the shader. Add `CopyDST` if you also copy data into it.
 
-fyuu_rhi::View retains its source allocation for the lifetime of the view.
-Create it through Resource::CreateBufferView() or
-Resource::CreateTextureView(). Its range must fit the resource and its flags
-must be allowed by the resource's creation flags. Commands commonly bind both a
-Resource for access/state tracking and a View for the native view description.
+@code
+using enum fyuu_rhi::ResourceFlagBits;
+auto buffer = device.CreateBuffer(4096u, {HostVisible, UniformBuffer, CopyDST});
+@endcode
 
-@section sampler Sampler
+For the fractal, `CreateTexture()` takes the image size, layer count and mip count. The flags describe the dimension, pixel format, sample count and memory location. HelloCompute uses `StorageBinding` so the shader can write pixels and `CopySRC` so the image can be copied out.
 
-fyuu_rhi::Sampler is move-only immutable sampling state. SamplerDescriptor
-specifies U/V/W addressing, magnification/minification/mipmap filtering,
-anisotropy, comparison, and the LOD interval. Both LOD bounds must be finite
-and satisfy `0 <= min_lod <= max_lod`. `max_anisotropy` must be at least one.
-One disables anisotropic filtering. Higher values on WebGPU require linear
-magnification, minification, and mipmap filtering. An Unknown comparison
-function selects ordinary non-comparison sampling.
+@section view Select part of a resource
 
-@section pipeline Pipeline
+A view lets a shader use a byte range of a buffer or selected mip levels and layers of a texture. Creating a view keeps the original storage alive without copying its contents. For a render target, register the resource so the scheduler can track writes and the view so the draw goes to the right layer.
 
-fyuu_rhi::Pipeline is a move-only graphics or compute pipeline. Spans in
-SlangPipelineProgramDescriptor are borrowed only during creation. Modules,
-entry points, macros, include paths, optimization, and matrix layout produce
-backend shaders and the common reflected binding ABI.
+@section sampler Choose how to sample a texture
 
-Each call to `Pipeline::GetGlobalVariables()` relinks the compiled Slang modules
-on the calling thread and returns a `std::vector<pipeline::GlobalVariableMetadata>`
-with one root per global shader parameter. Entry point parameters are excluded.
-Each node owns its local `name`, Slang `type_name`, and direct `members`. The tree
-remains valid after the pipeline is destroyed.
+A sampler tells the GPU how to combine nearby pixels and what to do when coordinates fall outside the texture. You can sample the same image with different filters by creating two samplers. A comparison function of `Unknown` selects ordinary sampling.
 
-For a group named `Material`, the member path `surface.albedo` consists of the
-variable names below the group. Type names are separate reflection data.
+Set finite LOD bounds with `0 <= min_lod <= max_lod`. Start with `max_anisotropy = 1` to turn anisotropic filtering off. For higher values on WebGPU, choose linear filtering for magnification, minification and mipmaps.
 
-GraphicsPipelineDescriptor also specifies vertex buffers and attributes,
-topology, rasterization, multisampling, depth/stencil state, and the format,
-blend state, and write mask of each color attachment. BeginRendering attachments
-must be compatible with these declarations. ComputePipelineDescriptor must
-describe a compute program.
+@section pipeline Run a shader
 
-@subsection opengl_mesh OpenGL mesh shaders
+Pass Slang source, entry points and any macros or include paths through `SlangPipelineProgramDescriptor`. The device reads these inputs during creation. Use `CreateComputePipeline()` for the fractal. To draw a triangle, use `CreateGraphicsPipeline()` and match the color format and sample count to the attachments in `BeginRendering`.
 
-@warning If the device supports `GL_NV_mesh_shader` but lacks `GL_EXT_mesh_shader`, use caution when choosing the OpenGL backend for mesh shaders.
+To find a binding name, call `GetGlobalVariables()`. Each global parameter has a variable name, a type name and a list of members. Follow the variable names to build a path such as `surface.albedo`. Entry point parameters are separate. The returned tree remains usable after you release the pipeline.
 
-@subsection slang_portability Portable Slang declarations
+@subsection opengl_mesh Mesh shaders on OpenGL
 
-For consistent behavior across backends, do not use the following patterns with Slang 2026.22.1.
+If the driver offers only `GL_NV_mesh_shader`, check the shader's extension requirements before choosing OpenGL. Code that uses `GL_EXT_mesh_shader` relies on a different extension.
 
-- Declaring a combined sampler such as `Sampler2D<float4> albedo` inside a `ParameterBlock`,
-  including in a nested struct. The DXIL register space can differ from reflection, and WGSL
-  can omit the group and binding numbers. Declare `Texture2D<float4> albedo` and
-  `SamplerState albedo_sampler` separately and sample with `albedo.SampleLevel(albedo_sampler, uv, 0)`.
-  The next section shows the corresponding bindings.
-- Calling `Load` on a combined sampler. Even for a global variable, the generated WGSL can
-  use the sampler as coordinates. Call `albedo.Load(int3(pixel, 0))` on the texture directly.
-- Accessing texel buffers with `Buffer<T>` or `RWBuffer<T>`. Slang reports `E36107` for WGSL.
-  Use `StructuredBuffer<T>` or `RWStructuredBuffer<T>` for ordinary structured data.
-  If you rely on texel format conversion, use a texture with a supported format.
-  Structured buffers do not perform this conversion automatically.
-- Declaring an array of buffers such as `StructuredBuffer<uint> inputs[2]`. Slang reports
-  `E56105` for WGSL. Declare separate buffers named `inputs0` and `inputs1`, or pack the data
-  into a single buffer and index it. Indexing `inputs[i]` in a single
-  `StructuredBuffer<uint> inputs` works as expected.
-- Declaring an array of textures such as `Texture2D<float4> images[2]`. Slang emits
-  `binding_array`, which requires the `sized_binding_array` feature. The current WebGPU
-  configuration leaves it disabled. Declare the textures separately. If they share the same
-  dimensions, format, and mip count, you can also use one `Texture2DArray<float4> images`
-  and read a layer with `images.Load(int4(pixel, layer, 0))`.
+@subsection slang_portability Writing Slang for several backends
 
-@section resource_group ResourceGroupBuilder and ResourceGroup
+These choices help when compiling the same shader to DXIL and WGSL with Slang 2026.22.1.
 
-The builder stores a copy of the nonempty group name. The name is independent
-of Slang `ParameterBlock` variable names and shader register spaces.
-Pass a path relative to that group to each Bind method. Bind each resource
-and array element once.
+- Declare the texture and sampler separately inside a `ParameterBlock`, including in nested structs. A combined `Sampler2D<float4>` can produce DXIL registers that differ from reflection or lose WGSL binding numbers. Sample with `albedo.SampleLevel(albedo_sampler, uv, 0)`.
+- Read a pixel directly with `albedo.Load(int3(pixel, 0))`. Calling `Load` on a combined sampler can put the sampler in the WGSL coordinate argument.
+- Use `StructuredBuffer<T>` or `RWStructuredBuffer<T>` for records. Texel buffers such as `Buffer<T>` and `RWBuffer<T>` produce WGSL error `E36107`. Use a texture if you need automatic format conversion.
+- For WGSL, index records in a single buffer or give each buffer a name. Arrays of buffers such as `StructuredBuffer<uint> inputs[2]` trigger `E56105`.
+- Give textures separate names. For images with the same dimensions, format and mip count, use `Texture2DArray<float4>` and select a layer with `images.Load(int4(pixel, layer, 0))`. An array of separate textures generates `binding_array`, which needs the WebGPU feature `sized_binding_array` disabled in this build.
+
+@section resource_group Bind a material
+
+Suppose a material has a color texture and a sampler. The shader groups them under `surface`. Give the group a name you recognize, such as `Material`. Use paths inside the group for the two bindings, leaving out the outer variable name `materialParams`.
 
 @code
 struct Surface {
@@ -202,84 +98,54 @@ builder.BindSampler("surface.albedo_sampler", sampler);
 auto material = builder.Build();
 @endcode
 
-BindBuffer takes a byte offset and size. BindCombined accepts a view and sampler
-for one combined variable. BindAccelerationStructure accepts a TLAS. The final
-argument of each Bind method selects the array element and defaults to zero.
+For an array, use the final argument of each bind call to select an element, starting at zero. `BindBuffer()` selects a byte range, `BindCombined()` pairs a view with a sampler, and `BindAccelerationStructure()` supplies a top-level acceleration structure for ray tracing.
 
-Each Bind call retains shared native handles immediately, including the source
-allocation of a view. Build transfers the bindings into an immutable resource
-group and leaves the builder empty. ResourceGroup::GetName() returns the name
-passed to Pipeline::CreateResourceGroupBuilder(). Use explicit copy commands
-to duplicate GPU resource contents.
+Each binding keeps the original GPU data alive. `Build()` moves the bindings into a fixed group and empties the builder. In this example `material.GetName()` returns `"Material"`. You can use the same group for many draws without copying the texture.
 
-Dynamic buffer binding does not mutate the group. BindResourceGroup accepts
-additional_buffer_offsets ordered by `(slot, array_element)`. Only direct buffer
-bindings consume entries. An empty array means zero additional offsets. Each effective
-range begins at `base offset + additional offset` and must meet resource bounds
-and the backend's uniform/storage alignment. The same immutable group can be
-reused with different offsets before different draws or dispatches.
+To draw several objects with constants in one buffer, change `BindResourceGroup::additional_buffer_offsets` for each draw. For example, a base offset of 256 bytes plus an extra 512 starts at byte 768. The range keeps its original length. Check the end position and the device's alignment for uniform or storage buffers. List offsets by `(slot, array_element)` for direct buffer bindings only. An empty list uses the original offsets.
 
-@section scheduler CommandScheduler and command graphs
+@section scheduler Describe which step needs which result
 
-fyuu_rhi::execution::CommandScheduler is copyable; copies share scheduling
-state. schedule() starts a CommandGraphBuilder without reserving a physical
-queue. RegisterResource, RegisterView, RegisterPipeline, and RegisterResourceGroup
-take the real objects, retain their native handles, and return the slots stored by
-commands. Resource groups retain their samplers.
+Call `scheduler.schedule()` to start a graph. Register resources, views, pipelines and groups once and use the returned slot numbers in commands. A slot is a short name for an object in this graph. The graph holds on to the underlying GPU objects.
 
-CreateNode(queue, dependency) creates a node. QueueType is a capability request,
-not a promise of a dedicated hardware queue. Node::DependsOn adds a directed
-edge, Node::Access declares a ResourceRange, AccessMode, and ResourceUsage, and
-Node::Record appends commands in node-local order. Access declarations must
-accurately cover the commands: the scheduler derives topological order,
-batches, state transitions, queue-family ownership transfers, and cross-queue
-synchronization from them.
+In HelloCompute, the compute node writes an image. The presentation node reads that image, so the example passes `compute` as the second argument to `CreateNode()`. For a backend with window presentation, the two steps look like this.
 
-@section commands Command records
+@code
+using namespace fyuu_rhi::execution;
+auto graph = scheduler.schedule();
+auto image = graph.RegisterResource(output);
+auto compute = graph.CreateNode(QueueType::Compute);
+compute.Access({image, AccessMode::Write, ResourceUsage::Storage, {}})
+    .Record(BindPipeline{graph.RegisterPipeline(pipeline)})
+    .Record(BindResourceGroup{.group = graph.RegisterResourceGroup(resource_group)})
+    .Record(Dispatch{.group_count_x = (width + 7u) / 8u, .group_count_y = (height + 7u) / 8u});
+graph.CreateNode(QueueType::Present, compute)
+    .Access({image, AccessMode::Read, ResourceUsage::PresentationSource, {}})
+    .Record(Present{.source = image});
+graph.SetPresentationTarget(target.handle);
+@endcode
 
-- BeginRendering / EndRendering open and close a render scope and describe its
-  area, load/store operations, clear values, resolve attachments, and optional
-  depth/stencil attachment.
-- BindPipeline selects a registered graphics or compute pipeline.
-- BindResourceGroup selects a group by its graph slot and accepts optional dynamic
-  buffer offsets. Build() has already resolved the native binding locations.
-- SetPipelineConstants writes to the constant range selected by slot. The byte
-  offset is relative to the start of that range. The offset and data size must
-  be multiples of four.
-- BindVertexBuffer / BindIndexBuffer select buffers and their stride/type and
-  base offsets.
-- Viewport / Scissor set rasterization bounds. Viewport::clip_space states the
-  application's NDC Y orientation. All ClipSpace values retain NDC depth [0, 1]. YDown explicitly selects +Y toward the framebuffer bottom (Vulkan/OpenGL only).
-- Draw / DrawIndexed issue ordinary or indexed instanced rendering.
-- Dispatch submits an X/Y/Z compute workgroup grid.
-- CopyBuffer, CopyBufferToTexture, CopyTextureToBuffer, and CopyTexture copy
-  declared ranges.
-- WriteBuffer writes CPU data into a host-visible buffer with matching creation
-  capabilities.
-- Present sends a source texture to a presentation-target slot.
+Each group covers 8 by 8 pixels. Rounding up covers the last partial group. The shader checks the image bounds before writing. `Access()` describes the reads and writes so the scheduler can arrange synchronization. Add more dependencies with `DependsOn()`. The backend chooses the hardware queues that can perform each step.
 
-ResourceUsage must match the command role: examples include VertexBuffer,
-CopyDestination, ColorAttachment, and PresentationSource. A monostate
-ResourceRange means the whole resource. Zero size/count in a concrete
-BufferRange or TextureRange is invalid and does not mean the whole resource.
+@section commands Record commands in execution order
 
-@section completion Execution and completion
+- To draw, use `BeginRendering` to select attachments and choose whether to clear or keep their contents. Bind the pipeline, resource groups and vertex buffers, then record `Draw` or bind an index buffer and use `DrawIndexed`. Finish with `EndRendering`.
+- `Viewport` maps coordinates to the image and `Scissor` limits which pixels can change. Depth runs from 0 to 1. Vulkan and OpenGL support `YDown` for a positive Y axis pointing down.
+- For computation, bind the pipeline and its inputs before `Dispatch`. To update constants, give `SetPipelineConstants` the slot and a byte offset relative to that slot. Both the offset and byte count use multiples of four.
+- Use `WriteBuffer` to upload CPU data. For GPU copies, choose `CopyBuffer`, `CopyTexture`, `CopyBufferToTexture` or `CopyTextureToBuffer` and describe the two accesses with `CopySource` and `CopyDestination`. An empty `ResourceRange` selects the entire resource. For a smaller region, specify a positive byte count or mip and layer counts.
 
-Move a finished builder into connect(receiver) to construct CommandGraphOperation
-in place. The operation state cannot be copied or moved. Resources and
-presentation targets are already bound while the graph is built. You can reuse
-or destroy each input object after its registration. Call start() once.
+@section completion Know when the GPU has finished
 
-The receiver must be movable and provide get_env() and the following operations.
+`connect()` prepares a plan from the current graph. Each call creates a separate operation with its own receiver. The graph can be reused for another frame.
 
-- `set_value() && noexcept` reports success.
-- `set_error(std::exception_ptr) && noexcept` reports failure.
-- `set_stopped() && noexcept` reports cancellation.
+@code
+auto operation = graph.connect(std::move(receiver));
+operation.start();
+@endcode
 
-You may destroy an unstarted operation without notifying the receiver. Once
-started, keep the operation alive until the receiver enters one of the three
-completion functions. The receiver may destroy the operation during that call.
-Each started operation sends exactly one completion signal.
+`start()` submits work once. The receiver can run before the call returns or later on a worker thread. Keep the operation at the same address until the callback begins. HelloCompute keeps it in scope while processing window events. Closing the window during a dispatch sets a flag so the example can finish the operation before leaving the event loop.
+
+The receiver provides `get_env()` and receives one of three signals. Success calls `set_value()`, failure calls `set_error(std::exception_ptr)`, and cancellation calls `set_stopped()`. These callbacks take an rvalue receiver and are `noexcept`. To get bytes back, have the environment answer `GetCompletionOutput` with `ReadbackOutput{slot}` for a readback buffer. Success then calls `set_value(ReadbackResult)` with the bytes in `result.bytes`.
 
 @section presentation Platform handles and presentation
 
@@ -303,11 +169,32 @@ CRTC ID. The backend duplicates the descriptor during submission. OpenGL opens
 a separate EGL display and context for the DRM target on its first presentation
 and transfers each frame through CPU memory.
 
-@section errors Errors and stopping
+On Apple platforms, WebGPU can present to a window. The Metal backend does not yet implement `Present`.
 
-Preparation reports missing bindings, invalid ranges, and backend/device mixing
-before native submission. Recording and submission failures use the receiver's
-error channel. start() checks the receiver's stop token before and after
-binding validation. Submitted GPU work generally cannot be cancelled. Backend diagnostics
-are also written synchronously to the configured log::Sink.
+@section context Listen for diagnostics
+
+Use `InstanceDescriptor` to supply application and engine names, versions and a cache directory. On Android, provide a writable cache directory. In this example the application owns `sink`. Both recording and completion threads can call its `Write()` method.
+
+@code
+fyuu_rhi::log::Sink* sinks[] = { &sink };
+auto instance = fyuu_rhi::Instance{
+    fyuu_rhi::Backend::Vulkan,
+    fyuu_rhi::InstanceDescriptor{
+        .application_name = "Application",
+        .application_version = { 0u, 1u, 0u, 0u },
+        .engine_name = "Engine",
+        .engine_version = { 0u, 1u, 0u, 0u },
+#if defined(__ANDROID__)
+        .cache_root = cache_root,
+#endif
+        .sinks = sinks
+    }
+};
+@endcode
+
+A device can still produce instance logs after the application releases its instance handle. To close a log early, call `instance.RebindSinks({})` outside the callback and release the sink after the call returns. Use `device.RebindSinks({})` for sinks registered separately on a device.
+
+@section errors Find the step that failed
+
+If `connect()` throws, check the node dependencies, resource ranges and declared accesses. If the receiver gets `set_error()`, inspect the exception for details about recording or submission. A stop request can cancel work before submission. Commands already on the GPU may still finish.
 */

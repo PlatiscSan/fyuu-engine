@@ -1,56 +1,13 @@
 /**
-@mainpage FyuuRHI 对象使用指南
+@mainpage 用 FyuuRHI 绘制一帧
 
 @tableofcontents
 
-FyuuRHI 的公开对象按以下方向创建：
+在 HelloCompute 示例中，计算着色器算出分形图上每个像素的颜色，把结果写入一张纹理。接着，呈现命令读取这张纹理，把图像显示在窗口里。下面从选择 GPU 开始，看看这两步是怎样连起来的。
 
-@code
-Instance -> Instance::PhysicalDevice -> LogicalDevice
-                              |- Resource -> View
-                              |- Sampler
-                              |- Pipeline -> ResourceGroupBuilder -> ResourceGroup
-                              `- CommandScheduler -> CommandGraphBuilder
-                                                   -> CommandGraphOperation
-@endcode
+@section instance 选择后端
 
-Resource、View 和 Sampler 只能移动，资源组共享它们的原生句柄。不要混用
-不同 Backend 或不同 LogicalDevice 创建的对象。向 CommandGraphBuilder 注册对象时会保留原生句柄，
-直到命令图构建和操作执行结束。
-
-@section context 实例参数与日志
-
-每个 fyuu_rhi::Instance 由一份 fyuu_rhi::InstanceDescriptor 创建。应用名、引擎名和版本
-会成为后端与诊断元数据，描述符同时携带该实例使用的缓存根和日志接收器。
-fyuu_rhi::log::Sink 由应用拥有，须支持录制线程和完成线程的同步回调。
-
-按原设计，销毁或覆盖 Instance 时保留日志绑定，因为逻辑设备出错时仍可能产生实例级日志。
-如需提前解绑，上层应在句柄仍有效时调用 `instance.RebindSinks({})`。
-否则须保持接收器有效，直到后端实例销毁。
-
-@code
-fyuu_rhi::log::Sink* sinks[] = { &sink };
-auto instance = fyuu_rhi::Instance{
-    fyuu_rhi::Backend::Vulkan,
-    fyuu_rhi::InstanceDescriptor{
-        .application_name = "Application",
-        .application_version = { 0u, 1u, 0u, 0u },
-        .engine_name = "Engine",
-        .engine_version = { 0u, 1u, 0u, 0u },
-#if defined(__ANDROID__)
-        .cache_root = cache_root,
-#endif
-        .sinks = sinks
-    }
-};
-@endcode
-
-Android 上的 cache_root 是由宿主提供的非空 std::filesystem::path。
-
-@section instance Instance
-
-fyuu_rhi::EnumerateBackends 返回当前构建实际包含的后端。为每个要用的后端构造一个
-fyuu_rhi::Instance；实例持有该后端，并保留创建时传入的描述符。
+先用 fyuu_rhi::EnumerateBackends() 查看当前版本包含哪些后端。选定后端并创建实例后，就能查询它可以使用的 GPU。下面用 Vulkan 举例。在 macOS 上，选择 `Backend::Metal` 就能直接使用 Metal。
 
 @code
 auto instance = fyuu_rhi::Instance{
@@ -62,112 +19,65 @@ auto physical_devices = instance.EnumeratePhysicalDevices(
 );
 @endcode
 
-- EnumeratePhysicalDevices() 返回适配器 vector，默认保留后端顺序。BestPerformance
-  先按设备类型、再按专用显存排序。可按能力要求筛选，也可指定优先排列的厂商 ID。
-- ShareContextOnThisThread() 只对 OpenGL 有实际作用；额外线程执行 OpenGL 工作前调用。
-- Instance 不需要 visitor，也不公开任何原生 API 句柄。
+@section physical_device 选择 GPU
 
-@section physical_device PhysicalDevice
+默认列表沿用后端的枚举顺序。示例中的 `BestPerformance` 先按设备类型排序，再比较独立显存大小。你还可以用 `required` 筛选功能，或用 `preferred_vendor` 把某个厂商的设备排在前面。如果列表为空，说明这次查询没有找到合适的 GPU。
 
-fyuu_rhi::Instance::PhysicalDevice 是 move-only 适配器对象。GetInfo() 返回名称、设备类别以及后端
-能够提供的 vendor ID、device ID、专用显存。空 optional 表示后端无法报告该值。
-CreateLogicalDevice() 创建后续所有 GPU 对象的共同归属域。
+调用 `GetInfo()` 可以查看设备名称和显存大小，调用 `GetCapabilities()` 可以查看可选功能。显存字段为空表示后端无法提供这个数值。
 
-@section logical_device LogicalDevice
+@section logical_device 准备绘制一帧所需的对象
 
-fyuu_rhi::LogicalDevice 是 move-only 工厂。它创建：
-
-- CreateBuffer()：字节长度固定的缓冲区；
-- CreateTexture()：尺寸、mip、数组层和创建能力固定的纹理；
-- CreateSampler()：不可变采样状态；
-- CreateGraphicsPipeline() / CreateComputePipeline()：Slang 管线；
-- CreateScheduler()：可复制、共享调度上下文的命令调度器。
-
-由不同 LogicalDevice 创建的资源、View、Sampler、Pipeline 和 ResourceGroup
-不能放进同一次执行，也不能互相建立绑定。
-
-@section resource Resource 与 ResourceFlags
-
-fyuu_rhi::Resource 同时表示 buffer 或 texture，并且 move-only。资源标志集合必须在创建时
-完整声明资源将来的用途：内存可见性、复制方向、buffer 用途、texture 用途、
-维度、可创建的 View 类型、aspect、sample count 和 format。标志是正确性契约，不是提示。
-
-Buffer 常用组合：
+选好 GPU 后，在它上面创建逻辑设备。用同一个逻辑设备创建存放图像的纹理、运行着色器的管线和提交命令的调度器。这样，即使电脑上有多块 GPU，这些对象也能一起使用。
 
 @code
-fyuu_rhi::ResourceFlags flags;
-flags.Add(fyuu_rhi::ResourceFlagBits::HostVisible);
-flags.Add(fyuu_rhi::ResourceFlagBits::CopyDST);
-flags.Add(fyuu_rhi::ResourceFlagBits::UniformBuffer);
-auto buffer = device.CreateBuffer(4096u, flags);
+auto device = physical_devices.front().CreateLogicalDevice();
+auto scheduler = device.CreateScheduler();
 @endcode
 
-Texture 常用组合需要一个 Texture1D/2D/3D、一个格式、一个 sample count、内存策略以及
-将使用的 binding/attachment/copy 能力。
+@section resource 选择存放数据的方式
 
-@section view View
+缓冲区按字节存放数据，纹理则按指定格式存放像素。创建资源时，先想想谁会读写它。例如，CPU 要给着色器填写常量，可以选择 `HostVisible` 让 CPU 写入，再选择 `UniformBuffer` 让着色器读取。如果还会把其他数据复制进来，就加上 `CopyDST`。
 
-fyuu_rhi::View 描述资源的一段范围，并在视图存活期间持有源资源的分配。通过
-Resource::CreateBufferView() 或 Resource::CreateTextureView() 创建。创建参数必须落在
-资源范围内，View flags 必须与资源在创建时声明的能力兼容。使用附件或纹理绑定时，
-命令图通常同时注册 Resource（负责访问和状态）与 View（负责原生视图）。
+@code
+using enum fyuu_rhi::ResourceFlagBits;
+auto buffer = device.CreateBuffer(4096u, {HostVisible, UniformBuffer, CopyDST});
+@endcode
 
-@section sampler Sampler
+创建分形图的纹理时，把图像尺寸、层数和 mip 级数传给 `CreateTexture()`，用标志选择维度、像素格式、采样数和内存位置。HelloCompute 加上 `StorageBinding` 让着色器写入像素，再加上 `CopySRC`，方便把图像复制出去。
 
-fyuu_rhi::Sampler 是 move-only 不可变采样状态。fyuu_rhi::SamplerDescriptor 定义 U/V/W
-寻址、放大/缩小/mipmap 过滤、各向异性、比较采样与 LOD 范围。LOD 上下限必须为有限值，
-且满足 `0 <= min_lod <= max_lod`。`max_anisotropy` 至少为 1，取 1 时关闭各向异性过滤。
-在 WebGPU 上，取值大于 1 时，放大、缩小和 mipmap 过滤都必须使用线性过滤。
-比较函数为 Unknown 表示普通非比较采样。
+@section view 选取资源的一部分
 
-@section pipeline Pipeline
+视图让着色器访问缓冲区中的一段字节，或纹理中的某些 mip 级和图层。视图会保留原来的存储空间，创建时无需复制数据。比如，要画到纹理的某一层，就在命令图中注册资源，让调度器跟踪写入，再注册视图，指定画到哪一层。
 
-fyuu_rhi::Pipeline 是 move-only 图形或计算管线。SlangPipelineProgramDescriptor 的 spans
-只在创建调用期间借用；模块源码、入口点、宏、include path、优化级别与矩阵布局共同
-产生后端 Shader 和统一反射 ABI。
+@section sampler 决定如何采样纹理
 
-每次调用 `Pipeline::GetGlobalVariables()` 都会在当前线程重新链接已编译的 Slang 模块，
-返回 `std::vector<pipeline::GlobalVariableMetadata>`。每个根节点对应一个着色器全局参数，
-不含入口点参数。节点保存当前作用域中的变量名 `name`、Slang 类型名 `type_name` 和直接成员
-`members`。管线销毁后，整棵树仍然有效。
+采样器告诉 GPU 怎样混合相邻像素的颜色，以及坐标超出纹理边界时怎样取值。想比较两种过滤效果，可以给同一张图配两个采样器。比较函数选 `Unknown` 时，GPU 执行普通采样。
 
-以 `Material` 组为例，组内路径 `surface.albedo` 只由组内各层的变量名组成。
-类型名单独保存在反射数据中。
+用有限数值设置细节层次范围，取值关系为 `0 <= min_lod <= max_lod`。将 `max_anisotropy` 设为 1 可以关闭各向异性过滤。在 WebGPU 上调高这个值时，放大、缩小和 mip 级之间的过滤都选线性过滤。
 
-GraphicsPipelineDescriptor 还定义顶点 buffer/attribute、图元、正面方向与裁剪、深度偏移、
-多重采样、深度模板和每个颜色附件的格式/混合/写掩码。实际 BeginRendering 附件必须与
-管线声明兼容。ComputePipelineDescriptor 应只提供计算入口点。
+@section pipeline 选择着色器和管线
 
-@subsection opengl_mesh OpenGL 网格着色器
+用 `SlangPipelineProgramDescriptor` 提供 Slang 源码、入口点、宏和头文件搜索路径。设备在创建管线时读取这些输入。计算分形图用 `CreateComputePipeline()`。画三角形则用 `CreateGraphicsPipeline()`，并让颜色格式和采样数与 `BeginRendering` 使用的附件一致。
 
-@warning 如果设备支持 `GL_NV_mesh_shader` 但不支持 `GL_EXT_mesh_shader`，使用网格着色器时请谨慎选择 OpenGL 后端。
+想知道绑定时该填什么名字，可以调用 `GetGlobalVariables()`。返回的树列出着色器的全局参数，每个节点都有变量名、类型名和成员列表。沿着变量名逐层往下找，就能得到 `surface.albedo` 这样的路径。入口点参数另算。即使释放管线，这棵树也能继续使用。
 
-@subsection slang_portability 跨后端的 Slang 写法
+@subsection opengl_mesh 在 OpenGL 上使用网格着色器
 
-为了保持各后端的行为一致，使用 Slang 2026.22.1 时不要使用以下写法。
+如果驱动只提供 `GL_NV_mesh_shader`，选择 OpenGL 前先看一下着色器使用的扩展。依赖 `GL_EXT_mesh_shader` 的代码用的是另一套接口。
 
-- 在 `ParameterBlock` 内声明组合采样器（如 `Sampler2D<float4> albedo`），包括嵌套结构体中的成员。
-  生成 DXIL 时寄存器空间可能与反射不符，生成 WGSL 时可能丢失组号和绑定号。
-  分别声明 `Texture2D<float4> albedo` 和 `SamplerState albedo_sampler`，
-  用 `albedo.SampleLevel(albedo_sampler, uv, 0)` 采样。下一节给出了对应的绑定示例。
-- 对组合采样器调用 `Load`。即使变量在全局作用域，生成的 WGSL 也可能把采样器当作坐标。
-  直接对纹理调用 `albedo.Load(int3(pixel, 0))`。
-- 用 `Buffer<T>` 或 `RWBuffer<T>` 访问纹素缓冲区。Slang 的 WGSL 目标会报 `E36107`。
-  对于普通结构化数据，使用 `StructuredBuffer<T>` 或 `RWStructuredBuffer<T>`。
-  如果依赖纹素格式转换，改用支持该格式的纹理，结构化缓冲区不会自动执行这种转换。
-- 声明缓冲区资源数组，如 `StructuredBuffer<uint> inputs[2]`。WGSL 目标会报 `E56105`。
-  将两个缓冲区分别声明为 `inputs0` 和 `inputs1`，或合并数据后在一个缓冲区内按索引访问。
-  单个 `StructuredBuffer<uint> inputs` 上的 `inputs[i]` 可以正常使用。
-- 声明纹理资源数组，如 `Texture2D<float4> images[2]`。Slang 会生成 `binding_array`，
-  当前 WebGPU 配置没有启用所需的 `sized_binding_array` 特性。请分别声明纹理。
-  如果尺寸、格式和 mip 级数相同，也可以使用一个 `Texture2DArray<float4> images`，
-  通过 `images.Load(int4(pixel, layer, 0))` 读取指定层。
+@subsection slang_portability 让同一份 Slang 代码用于多个后端
 
-@section resource_group ResourceGroupBuilder 与 ResourceGroup
+使用 Slang 2026.22.1 将同一份着色器编译为 DXIL 和 WGSL 时，以下写法可以减少平台差异。
 
-Builder 保存非空资源组名的副本。组名与 Slang `ParameterBlock` 变量名和着色器寄存器空间相互独立。
-调用 Bind 方法时传入组内相对路径。
-每个资源的每个数组元素都须绑定一次。
+- 在 `ParameterBlock` 及其嵌套结构里分开声明纹理和采样器。组合类型 `Sampler2D<float4>` 生成的 DXIL 寄存器可能与反射结果不一致，WGSL 也可能丢失绑定编号。采样时写 `albedo.SampleLevel(albedo_sampler, uv, 0)`。
+- 读取单个像素时直接调用 `albedo.Load(int3(pixel, 0))`。在组合采样器上调用 `Load`，生成的 WGSL 可能把采样器放到坐标参数的位置。
+- 存放结构化数据时使用 `StructuredBuffer<T>` 或 `RWStructuredBuffer<T>`。纹素缓冲区 `Buffer<T>` 和 `RWBuffer<T>` 会触发 WGSL 错误 `E36107`。需要自动转换像素格式时可以用纹理。
+- 生成 WGSL 时，可以在一个缓冲区里按索引读取数据，或给多个缓冲区分别取名。把缓冲区本身声明成数组，例如 `StructuredBuffer<uint> inputs[2]`，会触发 `E56105`。
+- 给不同纹理分别取名。尺寸、格式和 mip 级数都相同的图片可以放入一张 `Texture2DArray<float4>`，用 `images.Load(int4(pixel, layer, 0))` 选层。把多个纹理声明成资源数组会生成 `binding_array`，它依赖当前 WebGPU 构建没有启用的 `sized_binding_array`。
+
+@section resource_group 绑定材质
+
+假设材质有一张颜色纹理和一个采样器，着色器把它们放在 `surface` 里。你可以给资源组取一个好记的名字，比如 `Material`。绑定时从组内的 `surface` 写起，省去外层变量名 `materialParams`。
 
 @code
 struct Surface {
@@ -188,66 +98,54 @@ builder.BindSampler("surface.albedo_sampler", sampler);
 auto material = builder.Build();
 @endcode
 
-BindBuffer 接收字节偏移和大小。BindCombined 将视图与采样器绑定到同一个组合变量。
-BindAccelerationStructure 接收 TLAS。各 Bind 方法的最后一个参数选择数组元素，默认为零。
+绑定数组时，用绑定函数的最后一个参数选择元素，下标从零开始。`BindBuffer()` 选取一段字节，`BindCombined()` 配对视图和采样器，`BindAccelerationStructure()` 为光线追踪提供顶层加速结构。
 
-每次 Bind 都立即保留共享的原生句柄，包括视图对应的源资源。Build 将绑定移交给不可变
-资源组，并清空 Builder。ResourceGroup::GetName() 返回调用 Pipeline::CreateResourceGroupBuilder()
-时指定的组名。复制 GPU 资源内容需要显式复制命令。
+每次绑定都会保留对原始 GPU 数据的引用。`Build()` 把绑定交给资源组并清空构建器。这里调用 `material.GetName()` 会得到 `"Material"`。后续多次绘制可以复用这个组，纹理数据只存一份。
 
-动态 buffer 绑定不修改资源组。录制 BindResourceGroup 时，在
-additional_buffer_offsets 中按 `(slot, array_element)` 顺序提供附加字节偏移。只有直接
-buffer binding 消耗数组元素，texture 与 sampler 不消耗。空数组表示所有附加偏移为零。
-最终范围为 `base offset + additional offset`，必须满足资源边界及后端 uniform/storage
-alignment；同一不可变资源组可在不同 draw/dispatch 前使用不同偏移。
+如果多个物体的常量放在同一缓冲区里，每次绘制只需调整 `BindResourceGroup::additional_buffer_offsets`。例如，原偏移为 256 字节，再偏移 512 字节，就从第 768 字节开始读取，长度保持不变。记得检查结束位置和设备对常量或存储缓冲区的对齐要求。按 `(slot, array_element)` 的顺序为直接绑定的缓冲区填写偏移，跳过纹理和采样器。留空时沿用原偏移。
 
-@section scheduler CommandScheduler 与命令图
+@section scheduler 说明每一步要用到哪些结果
 
-fyuu_rhi::execution::CommandScheduler 可复制；副本共享调度上下文。schedule() 返回一个
-新的 CommandGraphBuilder，此时不预占物理队列。RegisterResource、RegisterView、
-RegisterPipeline 和 RegisterResourceGroup 接收实际对象、保留其原生句柄并返回写入命令的槽位编号。
-采样器由资源组持有。
+从 `scheduler.schedule()` 开始构建命令图。把资源、视图、管线和资源组注册到图中，后续命令就可以通过返回的编号找到它们。这个编号叫作槽位，只在当前图里有意义。图会保留对底层 GPU 对象的引用。
 
-CreateNode(queue, dependency) 创建节点。QueueType 表示能力要求，并不保证专用物理队列。
-Node::DependsOn 建立有向依赖；Node::Access 声明资源区间、AccessMode 和 ResourceUsage；
-Node::Record 按顺序追加命令。Access 声明必须真实覆盖节点内的命令访问，调度器据此进行
-拓扑排序、分 batch、资源状态转换、queue-family ownership transfer 和跨队列同步。
+在 HelloCompute 中，计算节点写入图像，呈现节点再读取这张图像。因此，创建呈现节点时把 `compute` 作为第二个参数传给 `CreateNode()`。在支持窗口呈现的后端上，这两步可以这样写。
 
-@section commands 命令对象
+@code
+using namespace fyuu_rhi::execution;
+auto graph = scheduler.schedule();
+auto image = graph.RegisterResource(output);
+auto compute = graph.CreateNode(QueueType::Compute);
+compute.Access({image, AccessMode::Write, ResourceUsage::Storage, {}})
+    .Record(BindPipeline{graph.RegisterPipeline(pipeline)})
+    .Record(BindResourceGroup{.group = graph.RegisterResourceGroup(resource_group)})
+    .Record(Dispatch{.group_count_x = (width + 7u) / 8u, .group_count_y = (height + 7u) / 8u});
+graph.CreateNode(QueueType::Present, compute)
+    .Access({image, AccessMode::Read, ResourceUsage::PresentationSource, {}})
+    .Record(Present{.source = image});
+graph.SetPresentationTarget(target.handle);
+@endcode
 
-- BeginRendering / EndRendering：打开和关闭渲染范围；area、附件 load/store、clear、resolve
-  和 depth/stencil 必须完整描述。
-- BindPipeline：绑定已注册图形或计算管线。
-- BindResourceGroup 按命令图槽位绑定资源组，可指定动态缓冲区偏移。Build() 已解析原生绑定位置。
-- SetPipelineConstants 写入 slot 指定的管线常量范围。字节偏移相对于该范围的起点，
-  偏移与数据长度均须为四的倍数。
-- BindVertexBuffer / BindIndexBuffer：指定 buffer 槽、stride/type 和基础 offset。
-- Viewport / Scissor：设置光栅化范围；Viewport::clip_space 指明应用的 NDC Y 方向，所有取值的 NDC 深度范围均为 [0, 1]。YDown 明确指定 +Y 朝向 framebuffer 底部，目前支持 Vulkan/OpenGL。
-- Draw / DrawIndexed：普通或索引化实例绘制。
-- Dispatch：提交 X/Y/Z 计算 workgroup 数。
-- CopyBuffer、CopyBufferToTexture、CopyTextureToBuffer、CopyTexture：复制已声明区间。
-- WriteBuffer：把 CPU 数据写进 host-visible buffer；目标还必须具备匹配的创建用途。
-- Present：把 source 纹理呈现到 presentation target；target 是目标槽位，不是资源槽位。
+每个工作组处理 8 × 8 个像素。向上取整后，边缘不足一组的像素也能覆盖到，着色器写入前会检查坐标是否越界。`Access()` 说明每一步读写哪些数据，让调度器安排同步。如果还要等其他节点，可以用 `DependsOn()` 补充依赖。具体用哪条硬件队列执行，由后端决定。
 
-ResourceUsage 必须与命令角色一致，例如顶点读取用 VertexBuffer，上传目标用
-CopyDestination，颜色附件写入用 ColorAttachment，呈现读取用 PresentationSource。
-ResourceRange 的 monostate 表示完整资源；具体 BufferRange 或 TextureRange 的零长度/count
-不是“完整资源”的别名，而是无效范围。
+@section commands 按执行顺序录制命令
 
-@section completion 启动与完成通知
+- 绘图时，用 `BeginRendering` 选择附件并决定清除还是保留原有内容。绑定管线、资源组和顶点缓冲区后，调用 `Draw`，或者再绑定索引缓冲区并调用 `DrawIndexed`。最后用 `EndRendering` 结束绘制。
+- `Viewport` 把坐标映射到图像，`Scissor` 限制哪些像素可以改动。深度范围是 0 到 1。Vulkan 和 OpenGL 支持用 `YDown` 指定 Y 轴正方向朝下。
+- 计算时，先绑定管线和输入数据，再调用 `Dispatch`。更新常量时，给 `SetPipelineConstants` 指定槽位和相对于该槽位起点的字节偏移。偏移和写入长度都按 4 字节对齐。
+- 上传 CPU 数据用 `WriteBuffer`。在 GPU 上复制时，按源和目标选择 `CopyBuffer`、`CopyTexture`、`CopyBufferToTexture` 或 `CopyTextureToBuffer`，并用 `CopySource` 和 `CopyDestination` 标明读写用途。空的 `ResourceRange` 表示整个资源。只访问一部分时，填写大于零的字节数，或指定 mip 级数和图层数。
 
-在右值 Builder 上调用 connect(receiver)，原地构造 CommandGraphOperation。
-该操作状态不可复制或移动。资源和呈现目标已在构建命令图时绑定，调用方可在注册后复用或销毁输入对象。
-随后调用一次 start()。
+@section completion 判断 GPU 何时完成工作
 
-Receiver 必须可移动，提供 get_env() 并实现以下操作。
+`connect()` 根据当前命令图生成执行计划。每调用一次，就得到一个独立的操作对象和对应的接收器。下一帧可以继续使用这张图。
 
-- `set_value() && noexcept` 表示成功。
-- `set_error(std::exception_ptr) && noexcept` 报告错误。
-- `set_stopped() && noexcept` 表示取消。
+@code
+auto operation = graph.connect(std::move(receiver));
+operation.start();
+@endcode
 
-未启动的操作可以直接销毁，接收器不会收到通知。启动后，操作状态必须存活到接收器开始执行
-上述三个完成函数之一。接收器可以在该函数中销毁操作状态。每个已启动的操作只发送一个完成信号。
+`start()` 提交一次工作。接收器可能在调用返回前收到通知，也可能稍后在工作线程上收到。回调开始前，操作对象一直保存在原来的位置。HelloCompute 在处理窗口事件期间保留这个局部变量。如果计算过程中收到关闭窗口的请求，示例会先记下请求，等操作结束后再退出事件循环。
+
+接收器提供 `get_env()`，每次操作只收到一种通知。成功时调用 `set_value()`，失败时调用 `set_error(std::exception_ptr)`，取消时调用 `set_stopped()`。这些回调在接收器右值上调用，声明为 `noexcept`。如果想取回计算结果，让接收器环境在查询 `GetCompletionOutput` 时返回读回缓冲区的 `ReadbackOutput{slot}`。成功时会调用 `set_value(ReadbackResult)`，数据保存在 `result.bytes` 中。
 
 @section presentation 平台窗口与 Present
 
@@ -267,9 +165,32 @@ Direct3D 12 通过 DXGI 设置分辨率。使用 Win32 Vulkan 或 Linux DRM 直�
 绑定 DRM master 描述符和 CRTC ID，后端会在提交时复制描述符。OpenGL 在首次
 呈现到 DRM 目标时打开独立的 EGL display 和 context，并通过 CPU 内存传递每一帧。
 
-@section errors 错误与停止
+在 Apple 平台上，WebGPU 可以向窗口呈现图像。Metal 后端目前还没有实现 `Present`。
 
-图的准备阶段直接报告缺失绑定、越界、后端/设备混用和参数错误。录制及提交错误通过
-receiver 的 error 通道交付。start() 在绑定校验前后检查 receiver 的停止令牌。
-已提交到 GPU 的工作通常无法取消。所有后端诊断还会同步写入配置的 log::Sink。
+@section context 在哪里查看错误信息
+
+创建实例时，可以在 `InstanceDescriptor` 中填写应用名、引擎名、版本和缓存目录。Android 上由应用提供可写的缓存目录。下面的 `sink` 是应用创建的日志接收器，录制命令和处理完成通知的线程都可能调用它的 `Write()`。
+
+@code
+fyuu_rhi::log::Sink* sinks[] = { &sink };
+auto instance = fyuu_rhi::Instance{
+    fyuu_rhi::Backend::Vulkan,
+    fyuu_rhi::InstanceDescriptor{
+        .application_name = "Application",
+        .application_version = { 0u, 1u, 0u, 0u },
+        .engine_name = "Engine",
+        .engine_version = { 0u, 1u, 0u, 0u },
+#if defined(__ANDROID__)
+        .cache_root = cache_root,
+#endif
+        .sinks = sinks
+    }
+};
+@endcode
+
+设备仍在工作时，即使应用已经释放了实例句柄，也可能收到实例日志。若要提前关闭日志，先在回调之外调用 `instance.RebindSinks({})`，等它返回后再销毁接收器。设备单独绑定的接收器用 `device.RebindSinks({})` 解除绑定。
+
+@section errors 查找失败的步骤
+
+如果 `connect()` 抛出异常，先检查节点依赖、资源范围和访问声明。如果接收器收到 `set_error()`，从异常中查看哪条命令录制或提交失败。停止请求可以在提交前取消操作，已经交给 GPU 的命令可能仍会执行。
 */

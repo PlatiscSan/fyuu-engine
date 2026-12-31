@@ -28,7 +28,9 @@ import :metal_shared_handle;
 import :metal_instance;
 
 namespace fyuu_rhi::metal {
-	/** @brief Each logical device owns its diagnostic bindings through its command queue. */
+	/**
+	 * @brief Stores the instance and log sinks on the graphics queue so all device copies see log changes.
+	 */
 	struct LogicalDeviceHeader {
 		Instance instance;
 		std::vector<log::Sink*> sinks;
@@ -58,7 +60,10 @@ namespace fyuu_rhi::metal {
 		    std::source_location const& location = std::source_location::current()
 		) const;
 
-		/** @note Sinks must not rebind this device during delivery. */
+		/**
+		 * @brief Calls the current sinks while holding a read lock.
+		 * Rebinding from Write() would wait for the same callback to finish.
+		 */
 		void WriteLog(
 		    log::Level level,
 		    std::string_view message,
@@ -71,7 +76,9 @@ namespace fyuu_rhi {
 	template <> struct CreateLogicalDevice<metal::PhysicalDevice> {
 		metal::PhysicalDevice const& physical_device;
 
-		/** @brief Allocate an independent queue on the selected Metal device. */
+		/**
+		 * @brief Creates separate queues for drawing, computation and data transfers.
+		 */
 		[[nodiscard]] metal::LogicalDevice operator()(std::span<log::Sink* const> sinks = {}) const;
 	};
 

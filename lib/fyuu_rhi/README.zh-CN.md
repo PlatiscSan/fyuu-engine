@@ -2,7 +2,9 @@
 
 [English](README.md) · [API 参考](https://platiscsan.github.io/fyuu-engine/zh-CN/html/)
 
-FyuuRHI 是 C++23 渲染硬件接口，支持通过 Direct3D 12、Vulkan、OpenGL、Metal 和 WebGPU 提交 GPU 工作。应用用 Slang 着色器创建管线，再把绘制、计算派发、光线追踪和呈现录入命令图。调度器根据节点依赖和资源访问声明安排执行与同步。
+FyuuRHI 让你用同一套 C++23 接口在不同 GPU 上绘图和运行计算着色器。比如，要把一张分形图显示在窗口里，可以先让计算着色器把颜色写入纹理，再让窗口显示这张纹理。把这两步和它们的先后关系写进命令图，调度器就能安排 GPU 何时写入、何时读取。
+
+可用后端包括 Direct3D 12、Vulkan、OpenGL、Metal 和 WebGPU。用 `EnumerateBackends()` 查看当前构建提供了哪些后端。
 
 ## 构建和运行示例
 
@@ -17,17 +19,48 @@ cmake --build build --config RelWithDebInfo --target FyuuRHIExamples
 ./build/bin/RelWithDebInfo/FyuuRHIEnumerateDevices
 ```
 
-- [设备枚举](example/enumerate_devices/EnumerateDevices.cpp)
-- 录制图形通道并呈现到 SDL 窗口。 [FyuuRHIHelloTriangle](example/hello_triangle/HelloTriangle.cpp)
-- 用计算着色器生成曼德布洛特分形。 [FyuuRHIHelloCompute](example/hello_compute/HelloCompute.cpp)
-- 用 Mesh Shader 生成圆环，并为各网格块着色。 [FyuuRHIHelloMesh](example/hello_mesh/HelloMesh.cpp)
-- 构建加速结构并追踪阴影和倒影。 [FyuuRHIHelloRayTracing](example/hello_ray_tracing/HelloRayTracing.cpp)
+- [FyuuRHIEnumerateDevices](example/enumerate_devices/EnumerateDevices.cpp) 列出每个后端能找到的 GPU。
+- [FyuuRHIHelloTriangle](example/hello_triangle/HelloTriangle.cpp) 录制图形通道并呈现到 SDL 窗口。
+- [FyuuRHIHelloCompute](example/hello_compute/HelloCompute.cpp) 用计算着色器生成曼德布洛特分形。
+- [FyuuRHIHelloMesh](example/hello_mesh/HelloMesh.cpp) 用 Mesh Shader 生成圆环，并为各网格块着色。
+- [FyuuRHIHelloRayTracing](example/hello_ray_tracing/HelloRayTracing.cpp) 构建加速结构并追踪阴影和倒影。
+
+### 在 macOS 上编译 Metal
+
+在 GitHub 的 **Actions → Metal Test → Run workflow** 中选择分支。这个工作流只在手动启动时编译 FyuuRHI、HelloCompute 和 HelloTriangle。两个窗口示例都会用到 `Present`，目前 Metal 后端支持录制绘制、计算和复制命令，尚未实现窗口呈现。
 
 ## 接入应用
 
 应用目标链接 `FyuuRHI`，编译应用和标准库模块时关闭 RTTI。
 
 Windows 上使用 WebGPU 时，将同一份 `directx-dxc` 包中的 `dxcompiler.dll` 和 `dxil.dll` 放在可执行文件旁。图形示例会在构建时复制这两个库。
+
+## 复制一段缓冲区数据
+
+下面的代码把源缓冲区开头的 `size` 个字节复制到目标缓冲区。创建这两个缓冲区时，分别选用 `CopySRC` 和 `CopyDST`。示例假设你已有调度器 `scheduler`、两个缓冲区和接收完成通知的 `receiver`。
+
+`RegisterResource()` 给每个缓冲区分配一个编号。`Access()` 告诉调度器这次会读写哪些字节，`Record()` 则写下实际的复制命令。
+
+```cpp
+using namespace fyuu_rhi::execution;
+
+auto graph = scheduler.schedule();
+auto const input = graph.RegisterResource(source);
+auto const output = graph.RegisterResource(destination);
+BufferRange const range{.size = size};
+
+graph.CreateNode(QueueType::Transfer)
+    .Access({input, AccessMode::Read, ResourceUsage::CopySource, range})
+    .Access({output, AccessMode::Write, ResourceUsage::CopyDestination, range})
+    .Record(CopyBuffer{.source = input, .destination = output, .size = size});
+
+auto operation = graph.connect(std::move(receiver));
+operation.start();
+```
+
+调用 `start()` 后，GPU 可能还在复制。把 `operation` 保存在能活到回调开始的位置，例如当前帧的对象中。接收器会收到一次通知，`set_value()` 表示复制成功，`set_error()` 报告错误，`set_stopped()` 表示操作已取消。可以在 [HelloCompute](example/hello_compute/HelloCompute.cpp) 中看到如何一边处理窗口事件，一边等候通知。
+
+## 在浏览器中使用 WebGPU
 
 构建浏览器 WebGPU 目标时，激活 Emscripten，将 `VCPKG_ROOT` 指向 vcpkg 安装目录。安装 Ninja 和本机 C++ 编译器后，在 FyuuRHI 目录执行以下命令。
 
@@ -44,36 +77,6 @@ cmake --build --preset wasm
 Cross-Origin-Opener-Policy: same-origin
 Cross-Origin-Embedder-Policy: require-corp
 ```
-
-```cpp
-import std;
-import fyuu_rhi;
-
-void SubmitBufferCopy(
-    fyuu_rhi::execution::CommandScheduler& scheduler,
-    fyuu_rhi::Resource const& source,
-    fyuu_rhi::Resource const& destination,
-    std::size_t size,
-    auto receiver
-) {
-    using namespace fyuu_rhi::execution;
-
-    auto graph = scheduler.schedule();
-    auto const input = graph.RegisterResource(source);
-    auto const output = graph.RegisterResource(destination);
-    BufferRange const range{.size = size};
-
-    graph.CreateNode(QueueType::Transfer)
-        .Access({input, AccessMode::Read, ResourceUsage::CopySource, range})
-        .Access({output, AccessMode::Write, ResourceUsage::CopyDestination, range})
-        .Record(CopyBuffer{.source = input, .destination = output, .size = size});
-
-    auto operation = graph.connect(std::move(receiver));
-    operation.start();
-}
-```
-
-`operation` 必须存活到接收器开始执行 `set_value()`、`set_error()` 或 `set_stopped()`。示例中的 `start()` 同步完成，因此可以用局部变量保存操作状态。
 
 ## Linux 直连显示
 

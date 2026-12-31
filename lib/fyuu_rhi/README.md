@@ -2,7 +2,9 @@
 
 [简体中文](README.zh-CN.md) · [API reference](https://platiscsan.github.io/fyuu-engine/en/html/)
 
-FyuuRHI is a C++23 interface for submitting GPU work through Direct3D 12, Vulkan, OpenGL, Metal, and WebGPU. Build pipelines from Slang shaders and record draws, dispatches, ray tracing, and presentation in a command graph. The scheduler uses node dependencies and declared resource accesses to order and synchronize the work.
+FyuuRHI gives you one C++23 interface for drawing and running compute shaders on different GPUs. To display a fractal, for example, a compute shader writes colors into a texture and a presentation command displays that texture in a window. Record the two steps and their dependency in a command graph so the scheduler knows when the GPU can read the image.
+
+FyuuRHI supports Direct3D 12, Vulkan, OpenGL, Metal, and WebGPU. Call `EnumerateBackends()` to see which backends your build includes.
 
 ## Build and run the examples
 
@@ -17,17 +19,48 @@ cmake --build build --config RelWithDebInfo --target FyuuRHIExamples
 ./build/bin/RelWithDebInfo/FyuuRHIEnumerateDevices
 ```
 
-- [Device enumeration](example/enumerate_devices/EnumerateDevices.cpp)
-- Record a graphics pass and present it to an SDL window. [FyuuRHIHelloTriangle](example/hello_triangle/HelloTriangle.cpp)
-- Generate a Mandelbrot image with a compute shader. [FyuuRHIHelloCompute](example/hello_compute/HelloCompute.cpp)
-- Generate a torus with a mesh shader and color its meshlets. [FyuuRHIHelloMesh](example/hello_mesh/HelloMesh.cpp)
-- Build acceleration structures and trace shadows and reflections. [FyuuRHIHelloRayTracing](example/hello_ray_tracing/HelloRayTracing.cpp)
+- [FyuuRHIEnumerateDevices](example/enumerate_devices/EnumerateDevices.cpp) List the GPUs each backend can see.
+- [FyuuRHIHelloTriangle](example/hello_triangle/HelloTriangle.cpp) Record a graphics pass and present it to an SDL window.
+- [FyuuRHIHelloCompute](example/hello_compute/HelloCompute.cpp) Generate a Mandelbrot image with a compute shader.
+- [FyuuRHIHelloMesh](example/hello_mesh/HelloMesh.cpp) Generate a torus with a mesh shader and color its meshlets.
+- [FyuuRHIHelloRayTracing](example/hello_ray_tracing/HelloRayTracing.cpp) Build acceleration structures and trace shadows and reflections.
+
+### Build Metal on macOS
+
+On GitHub, open **Actions → Metal Test → Run workflow** and select a branch. This manual workflow builds FyuuRHI, HelloCompute, and HelloTriangle. Both windowed examples use `Present`. The Metal backend records draw, compute, and copy commands but does not yet present images to a window.
 
 ## Use FyuuRHI in an application
 
 Link the application target to `FyuuRHI` and compile it and the standard library module with RTTI disabled.
 
 For WebGPU on Windows, place `dxcompiler.dll` and `dxil.dll` from the same `directx-dxc` package next to the executable. The graphics examples copy both libraries during the build.
+
+## Copy a range of bytes
+
+This snippet copies the first `size` bytes of one buffer into another. Create the source with `CopySRC` and the destination with `CopyDST`. It assumes you have a scheduler, both buffers, and a receiver to handle completion.
+
+`RegisterResource()` gives each buffer a slot in the graph. The two `Access()` calls tell the scheduler which bytes the GPU will read and write. `Record()` adds the copy itself.
+
+```cpp
+using namespace fyuu_rhi::execution;
+
+auto graph = scheduler.schedule();
+auto const input = graph.RegisterResource(source);
+auto const output = graph.RegisterResource(destination);
+BufferRange const range{.size = size};
+
+graph.CreateNode(QueueType::Transfer)
+    .Access({input, AccessMode::Read, ResourceUsage::CopySource, range})
+    .Access({output, AccessMode::Write, ResourceUsage::CopyDestination, range})
+    .Record(CopyBuffer{.source = input, .destination = output, .size = size});
+
+auto operation = graph.connect(std::move(receiver));
+operation.start();
+```
+
+The GPU may still be copying when `start()` returns. Keep `operation` alive until the receiver starts its callback, for example by storing it with the current frame. The receiver gets one notification through `set_value()` on success, `set_error()` on failure, or `set_stopped()` on cancellation. [HelloCompute](example/hello_compute/HelloCompute.cpp) shows how to keep processing window events while waiting for completion.
+
+## Run WebGPU in a browser
 
 For browser WebGPU, activate Emscripten and set `VCPKG_ROOT` to the vcpkg installation directory. Run the following commands from the FyuuRHI directory with Ninja and a native C++ compiler installed.
 
@@ -44,36 +77,6 @@ Browser WebGPU builds use Web Workers to prepare command graph nodes in parallel
 Cross-Origin-Opener-Policy: same-origin
 Cross-Origin-Embedder-Policy: require-corp
 ```
-
-```cpp
-import std;
-import fyuu_rhi;
-
-void SubmitBufferCopy(
-    fyuu_rhi::execution::CommandScheduler& scheduler,
-    fyuu_rhi::Resource const& source,
-    fyuu_rhi::Resource const& destination,
-    std::size_t size,
-    auto receiver
-) {
-    using namespace fyuu_rhi::execution;
-
-    auto graph = scheduler.schedule();
-    auto const input = graph.RegisterResource(source);
-    auto const output = graph.RegisterResource(destination);
-    BufferRange const range{.size = size};
-
-    graph.CreateNode(QueueType::Transfer)
-        .Access({input, AccessMode::Read, ResourceUsage::CopySource, range})
-        .Access({output, AccessMode::Write, ResourceUsage::CopyDestination, range})
-        .Record(CopyBuffer{.source = input, .destination = output, .size = size});
-
-    auto operation = graph.connect(std::move(receiver));
-    operation.start();
-}
-```
-
-Keep `operation` alive until the receiver enters `set_value()`, `set_error()`, or `set_stopped()`. The example uses a local variable because `start()` completes synchronously.
 
 ## Direct display on Linux
 

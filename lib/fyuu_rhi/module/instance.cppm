@@ -160,15 +160,13 @@ namespace fyuu_rhi {
 
 	/**
 	 * \~english
-	 * @brief Owns one rendering backend for the caller's lifetime.
-	 *
-	 * Construct it with the backend and the parameters the instance should keep, then
-	 * enumerate adapters. Do not combine objects obtained from different instances.
-	 * @note Enumerated adapters remain valid when the instance is moved or destroyed.
+	 * @brief Lists the GPUs available through the backend you choose.
+	 * Use EnumeratePhysicalDevices() to find a GPU. Each result keeps the backend
+	 * alive even if you move or release the instance.
 	 * \~chinese
-	 * @brief 在调用方使用期间持有一个渲染后端。
-	 * 使用后端和要保留的参数构造实例，再枚举适配器。配合使用的对象必须来自同一实例。
-	 * @note 移动或销毁实例后，已枚举的适配器仍然有效。
+	 * @brief 通过选定的后端查找可用的 GPU。
+	 * 调用 EnumeratePhysicalDevices() 获取设备列表。每个设备都会保留对后端的引用，
+	 * 因此移动或销毁实例后，仍然可以使用这些设备。
 	 * \~
 	 */
 	export class Instance {
@@ -234,25 +232,29 @@ namespace fyuu_rhi {
 
 			/**
 			 * \~english
-			 * @brief Queries Mesh/Task limits; empty for an empty device or unsupported Mesh stage.
-			 * @note Memory sizes are bytes. Empty fields are not separately exposed by the backend.
-			 * All applicable individual and combined budgets must be satisfied together.
+			 * @brief Reports how much work and memory mesh and task shaders can use.
+			 * An empty device or a device without mesh shaders returns no result.
+			 * @note Memory sizes are in bytes. Compare each reported limit with the corresponding
+			 * allocation, then check the total against any shared budget. A blank field means
+			 * the backend gives no separate figure for that item.
 			 * \~chinese
-			 * @brief 查询网格和任务着色阶段的限制。设备为空或后端不支持网格着色阶段时返回空值。
-			 * @note 内存大小以字节为单位。空字段表示后端未单独报告相应限制。所有适用的单项和合计预算须同时满足。
+			 * @brief 查询网格和任务着色器可用的工作组规模和内存大小。
+			 * 设备为空或不支持网格着色器时，返回空值。
+			 * @note 内存以字节为单位。先检查每一项用量，再看总量是否超过共享额度。
+			 * 某项留空表示后端没有单独报告这个数值。
 			 * \~
 			 */
 			std::optional<MeshShaderLimits> GetMeshShaderLimits() const;
 
 			/**
 			 * \~english
-			 * @brief Creates a logical device from this adapter.
-			 * @param sinks Borrowed log sinks. On WebGPU, keep them alive until unbound or
-			 * until the last device reference, including those held by resources, is released.
+			 * @brief Creates a device for submitting work to this GPU.
+			 * @param sinks Application log sinks that receive device messages. Resources can
+			 * keep the device alive, so unbind the sinks before closing them early.
 			 * \~chinese
-			 * @brief 从此适配器创建逻辑设备。
-			 * @param sinks 借用的日志接收器。使用 WebGPU 时，须保持接收器有效，直到解除绑定
-			 * 或释放最后一份设备引用（包括资源持有的引用）。
+			 * @brief 创建逻辑设备，用它向这块 GPU 提交工作。
+			 * @param sinks 用来接收设备日志的应用对象。资源可能继续持有设备，
+			 * 如果要提前关闭接收器，可以先解除绑定。
 			 * \~
 			 */
 			LogicalDevice CreateLogicalDevice(std::span<log::Sink* const> sinks = {}) const;
@@ -316,16 +318,15 @@ namespace fyuu_rhi {
 
 		/**
 		 * \~english
-		 * @brief Replaces the borrowed instance sinks. Pass an empty list to unbind them.
-		 * @note By design, destroying or overwriting an Instance leaves its sinks bound because
-		 * logical device errors can still produce instance diagnostics. Call RebindSinks({})
-		 * before releasing the Instance or keep the sinks alive until the backend instance is destroyed.
-		 * @note On failure the previous list remains bound. Do not rebind from a sink callback.
+		 * @brief Chooses where the instance sends log messages.
+		 * Devices can still report errors after you release the instance handle.
+		 * To close a sink early, call RebindSinks({}) while you still have the handle.
+		 * @note Call this outside Write(). If the change fails, the previous sinks stay active.
 		 * \~chinese
-		 * @brief 替换借用的实例级日志接收器。传入空列表解除绑定。
-		 * @note 按原设计，销毁或覆盖 Instance 时保留绑定，因为逻辑设备出错时仍可能产生实例级日志。
-		 * 上层应在释放 Instance 前调用 RebindSinks({}) 解绑，或保持接收器有效直到后端实例销毁。
-		 * @note 失败时原列表保持有效。不得在接收器回调中重新绑定。
+		 * @brief 指定实例把日志发给哪些接收器。
+		 * 释放实例句柄后，设备仍可能报告错误。要提前关闭接收器，可以在释放句柄前
+		 * 调用 RebindSinks({}) 解除绑定。
+		 * @note 在 Write() 回调之外更换接收器。更换失败时，原来的接收器会继续工作。
 		 * \~
 		 */
 		void RebindSinks(std::span<log::Sink* const> sinks);

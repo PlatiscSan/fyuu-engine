@@ -39,8 +39,10 @@ namespace fyuu_rhi::metal {
 	using InstanceRegistration = NS::SharedPtr<NS::Object>;
 
 	/**
-	 * @brief The native handle owns its stable header. The child may depend on the handle.
-	 * @note The header must remain valid without the handle and must never retain it.
+	 * @brief Shares a Metal object and the data attached to it across handle copies.
+	 * The native object keeps its header alive. Keeping a reference back to that same
+	 * object in the header would create a cycle. Each handle also holds its children,
+	 * such as the compute and transfer queues of a logical device.
 	 */
 	template <class Handle, class Header, class Child> class SharedHandle {
 		static inline char s_header_key;

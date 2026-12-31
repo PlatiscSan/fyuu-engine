@@ -53,7 +53,9 @@ namespace fyuu_rhi::metal {
 	/** @brief Borrow the immutable cache directory for the lifetime of the instance. */
 	[[nodiscard]] std::filesystem::path const& GetCacheDirectory(Instance const& instance) noexcept;
 
-	/** @brief Deliver diagnostics synchronously. A sink must not rebind itself during delivery. */
+	/**
+	 * @brief Calls each sink before returning. Rebinding waits for active callbacks to finish.
+	 */
 	void WriteLog(
 	    Instance const& instance,
 	    log::Level level,

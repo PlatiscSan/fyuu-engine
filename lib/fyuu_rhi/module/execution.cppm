@@ -178,19 +178,24 @@ export namespace fyuu_rhi::execution {
 		std::uint32_t array_layer_count = 0u;
 	};
 
-	// monostate means the complete resource. A zero count in a concrete range
-	// is invalid rather than another spelling of the complete resource.
+	/**
+	 * \~english
+	 * @brief Use {} for the whole resource or specify a range with a positive length.
+	 * \~chinese
+	 * @brief 用 {} 选择整个资源，或指定一段长度大于零的范围。
+	 * \~
+	 */
 	using ResourceRange = std::variant<std::monostate, BufferRange, TextureRange>;
 
 	/**
 	 * \~english
-	 * @brief Declares one node's access to a registered resource range.
-	 *
-	 * This is a correctness contract rather than a hint. Commands in the node must
-	 * agree with it; the scheduler uses it to build barriers and queue dependencies.
+	 * @brief Describes how a node uses part or all of a resource.
+	 * For a buffer copy, mark the source as a read and the destination as a write.
+	 * The scheduler uses these ranges to decide which operations need to wait for each other.
 	 * \~chinese
-	 * @brief 声明一个节点对已注册资源范围的访问。
-	 * 节点中的命令须符合声明，调度器据此生成屏障和队列依赖。
+	 * @brief 说明节点怎样使用资源的全部或一部分。
+	 * 例如，复制缓冲区时，把源区间标为读取，目标区间标为写入。
+	 * 调度器根据这些区间判断哪些操作需要互相等待。
 	 * \~
 	 */
 	struct ResourceAccess {
@@ -512,13 +517,13 @@ export namespace fyuu_rhi::execution {
 
 	/**
 	 * \~english
-	 * Writes host data into a bound host-visible buffer. Vulkan stages the data
-	 * and records a GPU copy. Other backends use D3D12 Map, OpenGL
-	 * glNamedBufferSubData or WebGPU MapAsync during replay. Used as
-	 * the write half of a CPU->GPU upload paired with a CopyBuffer/CopyBufferToTexture.
+	 * @brief Uploads bytes from the CPU to a buffer at the specified offset.
+	 * For example, write pixels into an upload buffer and use CopyBufferToTexture
+	 * to place them in an image. Metal and Vulkan stage the bytes for a GPU copy.
 	 * \~chinese
-	 * 将主机数据写入已绑定的主机可见缓冲区。Vulkan 暂存数据并录制 GPU 复制命令。其他后端在回放时使用
-	 * D3D12 Map、OpenGL glNamedBufferSubData 或 WebGPU MapAsync。与 CopyBuffer 或 CopyBufferToTexture 配合，将数据从 CPU 上传到 GPU。
+	 * @brief 把 CPU 上的数据写入缓冲区的指定位置。
+	 * 例如，先把像素写入上传缓冲区，再用 CopyBufferToTexture 把它们复制到纹理。
+	 * Metal 和 Vulkan 会先暂存数据，再由 GPU 完成复制。
 	 * \~
 	 */
 	struct WriteBuffer {
@@ -846,9 +851,9 @@ namespace fyuu_rhi::execution::details {
 	    decltype(GetCompletionOutput{}(ReceiverEnvironment(std::declval<Receiver const&>())));
 
 	/**
-	 * @brief Base interface for operations completed by a backend poller.
-	 * @note The poller must detach the operation pointer before completion when a callback
-	 * may destroy the operation state.
+	 * @brief Lets a backend report success, failure or cancellation to the receiver.
+	 * The receiver can destroy the operation during the callback. Remove any stored
+	 * pointer before notifying it so another poll cannot use a stale address.
 	 */
 	class IOperation {
 	protected:
@@ -1011,15 +1016,14 @@ export namespace fyuu_rhi::execution {
 
 	/**
 	 * \~english
-	 * @brief Builds a reusable, dependency-ordered command graph with its resource objects.
-	 *
-	 * Register resources, views, pipelines, and resource groups by reference while recording.
-	 * Registration retains their native handles and returns the slot used by commands and accesses.
-	 * Each connect() creates an independent operation state from the current graph.
+	 * @brief Collects the steps of a GPU job and the data each step uses.
+	 * Register an object once, then use its slot in commands and access declarations.
+	 * The graph retains the native handles. Each connect() prepares a separate run
+	 * using the graph as it looks at that moment.
 	 * \~chinese
-	 * @brief 构建可复用、按依赖排序并直接绑定资源对象的命令图。
-	 * 录制期间通过常量引用注册资源、视图、管线和资源组。注册会保留其原生句柄并返回供命令和访问使用的槽位。
-	 * 每次调用 connect() 都根据当前命令图创建独立的操作状态。
+	 * @brief 记录一项 GPU 工作包含哪些步骤，以及每一步会用到哪些数据。
+	 * 注册对象后，在命令和访问声明里用返回的槽位引用它。命令图会保留原生句柄。
+	 * 每次调用 connect() 都会根据当时的命令图准备一次独立的执行。
 	 * \~
 	 */
 	class CommandGraphBuilder {
@@ -1103,18 +1107,22 @@ export namespace fyuu_rhi::execution {
 		public:
 			/**
 			 * \~english
-			 * Adds a directed dependency; both nodes must belong to this builder.
+			 * @brief Runs this node after another node in the same graph.
+			 * For example, a draw can depend on the upload that fills its vertex buffer.
 			 * \~chinese
-			 * 添加一条有向依赖，两个节点须属于同一个构建器。
+			 * @brief 让当前节点在同一张图的另一个节点之后执行。
+			 * 例如，绘制节点可以等上传节点填好顶点缓冲区后再绘制。
 			 * \~
 			 */
 			Node& DependsOn(Node const& dependency);
 
 			/**
 			 * \~english
-			 * Declares a resource range accessed by this node.
+			 * @brief Tells the scheduler which part of a resource this node reads or writes.
+			 * The scheduler uses this information to coordinate access across queues.
 			 * \~chinese
-			 * 声明节点访问的资源范围。
+			 * @brief 告诉调度器当前节点会读写资源的哪一部分。
+			 * 调度器根据这些信息协调不同队列对同一份数据的访问。
 			 * \~
 			 */
 			Node& Access(ResourceAccess const& access);
@@ -1123,9 +1131,9 @@ export namespace fyuu_rhi::execution {
 			    requires std::constructible_from<CommandRecord, Command>
 			/**
 			 * \~english
-			 * Appends one command in node-local recording order.
+			 * @brief Adds a command after the ones already recorded in this node.
 			 * \~chinese
-			 * 按当前节点的录制顺序追加一条命令。
+			 * @brief 在当前节点已有的命令后面追加一条命令。
 			 * \~
 			 */
 			Node& Record(Command&& command) {
@@ -1170,19 +1178,15 @@ export namespace fyuu_rhi::execution {
 
 	/**
 	 * \~english
-	 * @brief Non-copyable, immovable operation state for executing a planned command graph.
-	 *
-	 * The resources were registered while building the graph, so start() is the only
-	 * required call. Each registration retained the native handle, allowing the caller
-	 * to reuse or destroy the input object immediately afterward.
-	 * @note Once started, keep this object alive until the receiver enters set_value(),
-	 * set_error(), or set_stopped(). The receiver may destroy it during that call.
+	 * @brief Holds the plan and receiver for one execution of a command graph.
+	 * The plan keeps registered GPU objects alive. The backend uses this operation's
+	 * address to report the result, so keep it in place until the receiver enters
+	 * set_value(), set_error() or set_stopped(). The callback can then release it.
 	 * \~chinese
-	 * @brief 执行已规划命令图的异步操作状态，不可复制或移动。
-	 * 资源已在构建命令图时注册，因此只需调用 start()。注册会保留原生句柄，
-	 * 调用方随后即可复用或销毁传入的对象。
-	 * @note 启动后，操作状态必须存活到接收器开始执行 set_value()、set_error() 或
-	 * set_stopped()。接收器可以在该调用中销毁操作状态。
+	 * @brief 保存一次命令图执行所需的计划和接收器。
+	 * 执行计划会保留注册过的 GPU 对象。后端通过这个操作对象的地址通知接收器，
+	 * 因此要把它保留在原处，直到接收器开始执行 set_value()、set_error() 或 set_stopped()。
+	 * 进入回调后就可以释放它。
 	 * \~
 	 */
 	template <class Receiver> class CommandGraphOperation : public details::IOperation {
@@ -1334,13 +1338,12 @@ export namespace fyuu_rhi::execution {
 
 		/**
 		 * \~english
-		 * @brief Starts asynchronous execution of the prepared command graph.
-		 * @pre Call start() at most once for this operation.
-		 * @note Completion must be reported asynchronously through the receiver.
+		 * @brief Submits this operation once. Later calls have no effect.
+		 * The receiver reports completion. It may run before start() returns,
+		 * for example if submission fails.
 		 * \~chinese
-		 * @brief 启动已准备命令图的异步执行。
-		 * @pre 同一操作最多调用一次 start()。
-		 * @note 完成结果必须通过接收器异步回报。
+		 * @brief 首次调用时提交操作，重复调用不会再次提交。
+		 * 通过接收器判断操作是否结束。提交失败时，接收器可能在 start() 返回前就收到通知。
 		 * \~
 		 */
 		void start() & noexcept {

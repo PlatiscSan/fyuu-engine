@@ -26,13 +26,12 @@ export namespace fyuu_rhi {
 
 	/**
 	 * \~english
-	 * @brief Move-only factory and ownership boundary for GPU objects.
-	 *
-	 * Resources, pipelines, samplers, resource groups, and scheduler work submitted
-	 * together must originate from the same LogicalDevice.
+	 * @brief Creates resources, pipelines and schedulers on the GPU you selected.
+	 * Use one device for the objects in a command graph so the scheduler can
+	 * access the same buffers and textures as the shaders.
 	 * \~chinese
-	 * @brief GPU 对象的创建入口和所有权边界，仅可移动。
-	 * 一起提交的资源、管线、采样器、资源组和调度工作必须来自同一个 LogicalDevice。
+	 * @brief 在选定的 GPU 上创建资源、管线和调度器。
+	 * 用同一个设备创建命令图中配合使用的对象，这样调度器和着色器就能访问同一批缓冲区和纹理。
 	 * \~
 	 */
 	class LogicalDevice {
@@ -55,14 +54,14 @@ export namespace fyuu_rhi {
 
 		/**
 		 * \~english
-		 * @brief Replaces this device's borrowed sinks. An empty list removes them all.
-		 * @note WebGPU resources retain the device. Keep sinks alive until unbound or
-		 * until the last device reference is released.
-		 * @note On failure the previous list remains bound. Do not rebind from a sink callback.
+		 * @brief Changes where the device sends log messages.
+		 * Resources may keep the device alive. To release a sink while resources
+		 * are still in use, call RebindSinks({}) before destroying the sink.
+		 * @note Change the bindings outside Write(). A failed change leaves the previous list in use.
 		 * \~chinese
-		 * @brief 替换此设备借用的日志接收器。空列表解除此设备的全部绑定。
-		 * @note WebGPU 资源持有设备引用。须保持接收器有效，直到解除绑定或释放最后一份设备引用。
-		 * @note 失败时原列表保持有效。不得在接收器回调中重新绑定。
+		 * @brief 更换设备的日志接收器。
+		 * 资源可能仍在使用设备。如果要先销毁日志接收器，先调用 RebindSinks({}) 解除绑定。
+		 * @note 在 Write() 回调之外更换接收器。更换失败时，原来的接收器会继续工作。
 		 * \~
 		 */
 		void RebindSinks(std::span<log::Sink* const> sinks);

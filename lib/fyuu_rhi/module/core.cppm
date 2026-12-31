@@ -23,9 +23,9 @@ export namespace fyuu_rhi {
 
 		/**
 		 * \~english
-	 	 * Severity of a log record.
+		 * @brief Indicates how serious a log message is.
 		 * \~chinese
-	 	 * 日志记录的严重级别。
+		 * @brief 表示日志消息的严重程度。
 		 * \~
 		 */
 		enum class Level {
@@ -38,13 +38,13 @@ export namespace fyuu_rhi {
 	
 		/**
 		 * \~english
-		 * @brief Application-owned synchronous diagnostic destination.
-		 *
-		 * The Sink passed to an Instance constructor must remain alive while that
-		 * instance is in use.
-		 * Write() may be invoked from command recording and completion threads.
+		 * @brief Receives log messages from the instance or device.
+		 * The application owns the sink. Recording and completion threads can call Write()
+		 * at the same time, so protect any data they share.
 		 * \~chinese
-		 * @brief 应用拥有的同步诊断接收器。传给 Instance 构造函数的 Sink 必须在实例使用期间保持有效。命令录制线程和完成处理线程均可能调用 Write()。
+		 * @brief 接收实例或设备发出的日志消息。
+		 * 应用负责管理接收器的生命周期。录制线程和完成线程可能同时调用 Write()，
+		 * 如果它们共用一份日志缓冲区，请在写入时保护这份数据。
 		 * \~
 		 */
 		class Sink {

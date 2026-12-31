@@ -409,12 +409,11 @@ export namespace fyuu_rhi {
 #if !defined(FYUU_RHI_MEASURE_STORAGE)
 	/**
 	 * \~english
-	 * @brief Move-only, immutable collection of named resource bindings.
-	 *
-	 * The group name is independent of the shader's binding locations.
+	 * @brief Keeps a set of shader bindings together so several draws can reuse them.
+	 * The group holds the original resources. Its name helps you identify it in your application.
 	 * \~chinese
-	 * @brief 保存具名资源绑定的不可变资源组，仅可移动。
-	 * 资源组名与着色器的绑定位置相互独立。
+	 * @brief 把一组着色器绑定保存在一起，方便多次绘制时复用。
+	 * 资源组保留对原始资源的引用。你可以用组名在应用中区分不同的资源组。
 	 * \~
 	 */
 	class ResourceGroup {
@@ -465,10 +464,16 @@ export namespace fyuu_rhi {
 	};
 
 	/**
-	 * @brief Builds one resource group and retains the native handles of each bound resource.
-	 * @note Bind paths consist of dot-separated variable names relative to the selected group,
-	 * such as @c surface.albedo. Select array elements with @c array_element.
-	 * @note The caller may move or destroy each input after its Bind call returns.
+	 * \~english
+	 * @brief Matches resources to the names used in a shader.
+	 * For a texture named albedo inside surface, pass @c surface.albedo to BindView().
+	 * Use @c array_element to select an element of an array.
+	 * Each binding retains the GPU object, so you can release the input handle after the call.
+	 * \~chinese
+	 * @brief 按着色器中的变量名绑定资源。
+	 * 例如，纹理 albedo 位于 surface 中，就把 @c surface.albedo 传给 BindView()。
+	 * 绑定数组时用 @c array_element 选择元素。绑定会保留对 GPU 对象的引用，调用后就可以释放传入的句柄。
+	 * \~
 	 */
 	class ResourceGroupBuilder {
 	private:
@@ -589,11 +594,13 @@ export namespace fyuu_rhi {
 
 		/**
 		 * \~english
-		 * @brief Reflects global shader parameters and their members on demand, excluding entry point parameters.
-		 * @return An independent tree that remains valid after the pipeline is destroyed.
+		 * @brief Lists the shader's global parameters and their members.
+		 * Follow member names to find a binding path. The list excludes entry point parameters.
+		 * @return A tree you can keep after releasing the pipeline.
 		 * \~chinese
-		 * @brief 按需反射着色器全局变量及其成员，不含入口点参数。
-		 * @return 独立的变量树，管线销毁后仍然有效。
+		 * @brief 列出着色器的全局参数和它们的成员。
+		 * 沿成员名逐层查找，就能得到绑定路径。入口点参数不在这份列表中。
+		 * @return 即使释放管线，仍可继续使用返回的变量树。
 		 * \~
 		 */
 		[[nodiscard]] std::vector<pipeline::GlobalVariableMetadata> GetGlobalVariables() const;

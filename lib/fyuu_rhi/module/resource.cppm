@@ -69,14 +69,14 @@ namespace fyuu_rhi::details {
 export namespace fyuu_rhi {
 	/**
 	 * \~english
-	 * @brief Orthogonal creation capabilities for buffers, textures, and views.
-	 *
-	 * A resource must declare every operation it will participate in. Select one
-	 * memory policy, one texture dimension for textures, one sample count, and one
-	 * format where required. View flags describe which views may be created later.
+	 * @brief Describes how you plan to use a buffer, texture or view.
+	 * For example, select CopySRC for a buffer you copy from and CopyDST for the destination.
+	 * Choose a memory location for each resource. For textures, also specify the dimension,
+	 * format, sample count and the kinds of views you plan to create.
 	 * \~chinese
-	 * @brief 用于缓冲区、纹理和视图的独立创建能力标志。
-	 * 资源须声明它会参与的所有操作。内存策略、纹理维度、采样数和所需格式各选择一项。视图标志指定以后可创建的视图。
+	 * @brief 指定缓冲区、纹理或视图的用途。
+	 * 例如，复制数据时给源缓冲区选 CopySRC，给目标缓冲区选 CopyDST。
+	 * 创建资源时选择数据存放的位置。创建纹理时还要选择维度、格式、采样数和后续会用到的视图类型。
 	 * \~
 	 */
 	enum class ResourceFlagBits : std::uint32_t {
@@ -424,14 +424,14 @@ export namespace fyuu_rhi {
 
 	/**
 	 * \~english
-	 * @brief Attachment default clear value shared by every backend.
-	 * @note Monostate selects transparent black for color attachments or depth 1,
-	 * stencil 0 for depth attachments. Non-attachments must use monostate.
-	 * Creation does not initialize contents. Actual clearing occurs only when
-	 * a rendering command requests it; native fast-clear hints are optional.
+	 * @brief Supplies the value used when a render pass requests ClearDefault.
+	 * Creating the texture leaves its contents uninitialized. With std::monostate,
+	 * a clear writes transparent black for color, 1 for depth and 0 for stencil.
+	 * Use std::monostate for textures that are never attachments.
 	 * \~chinese
-	 * @brief 各后端共用的附件默认清除值。
-	 * @note monostate 为颜色附件选择透明黑色，为深度附件选择深度 1、模板 0。非附件须使用 monostate。创建时不初始化内容，渲染命令请求清除时才执行清除。后端可使用原生快速清除提示。
+	 * @brief 指定渲染时选择 ClearDefault 所用的清除值。
+	 * 创建纹理时还没有写入像素。选择 std::monostate 后，清除颜色时写入透明黑色，
+	 * 清除深度时写入 1，清除模板时写入 0。不用作附件的纹理也填 std::monostate。
 	 * \~
 	 */
 	using TextureClearValue = std::variant<std::monostate, ColorClearValue, DepthStencilClearValue>;
@@ -466,12 +466,13 @@ export namespace fyuu_rhi {
 
 	/**
 	 * \~english
-	 * @brief Buffer layout used by buffer-to-texture and texture-to-buffer copies.
-	 * @note offset must be a multiple of OffsetAlignment; non-zero bytes_per_row must
-	 * be a multiple of RowPitchAlignment. Format block size and copy bounds still apply.
+	 * @brief Describes where each row of texture data starts in a buffer.
+	 * Align the first byte to OffsetAlignment. If you set bytes_per_row, round it up
+	 * to RowPitchAlignment. Allow room for the format's complete blocks and row padding.
 	 * \~chinese
-	 * @brief 缓冲区与纹理之间复制时采用的缓冲区布局。
-	 * @note offset 须为 OffsetAlignment 的倍数，非零 bytes_per_row 须为 RowPitchAlignment 的倍数。仍须满足格式块大小和复制边界要求。
+	 * @brief 描述纹理的每一行数据在缓冲区里从哪里开始。
+	 * 第一行的起点按 OffsetAlignment 对齐。指定 bytes_per_row 时，向上取整到
+	 * RowPitchAlignment 的倍数。计算缓冲区大小时，把完整的格式块和行尾填充都算进去。
 	 * \~
 	 */
 	struct TextureDataLayout {
@@ -618,23 +619,21 @@ export namespace fyuu_rhi {
 
 		/**
 		 * \~english
-		 * @brief Creates a view over the nonempty byte range [offset, offset + range).
-		 * @note D3D12 uses a raw view when no format is specified. Its offset must be a
-		 * multiple of 16 bytes and its length a multiple of 4 bytes. Typed views require
-		 * both values to be multiples of the element size.
-		 * @note Vulkan requires a buffer created with UniformTexelBuffer or StorageTexelBuffer
-		 * and an explicit view format. The offset must satisfy the device's texel buffer
-		 * alignment and the range must contain whole texels.
-		 * @note OpenGL requires a texture buffer format and whole texels. A subrange
-		 * requires range binding support and an offset aligned to GL_TEXTURE_BUFFER_OFFSET_ALIGNMENT.
+		 * @brief Selects @p range bytes starting at @p offset without copying data.
+		 * Choose a positive length. For a typed view, start and end on element boundaries.
+		 * @note D3D12 uses a raw view when you omit the format. Align the start to 16 bytes and the length to 4 bytes.
+		 * @note For Vulkan texels, create the buffer with UniformTexelBuffer or StorageTexelBuffer.
+		 * Choose a view format and align the offset to the device's texel buffer alignment.
+		 * @note For OpenGL, choose a texture buffer format. To select a subrange, check range binding
+		 * support and align the start to GL_TEXTURE_BUFFER_OFFSET_ALIGNMENT.
 		 * \~chinese
-		 * @brief 为非空字节区间 [offset, offset + range) 创建视图。
-		 * @note D3D12 未指定格式时创建原始视图，偏移须为 16 字节的倍数，长度须为
-		 * 4 字节的倍数。类型化视图的偏移和长度均须为元素大小的倍数。
-		 * @note Vulkan 要求创建缓冲区时指定 UniformTexelBuffer 或 StorageTexelBuffer，
-		 * 创建视图时指定格式。偏移须满足设备的纹素缓冲区对齐要求，范围须包含完整的纹素。
-		 * @note OpenGL 要求使用纹理缓冲区支持的格式，范围须包含完整的纹素。选择子区间时，
-		 * 设备须支持范围绑定，偏移须按 GL_TEXTURE_BUFFER_OFFSET_ALIGNMENT 对齐。
+		 * @brief 从 @p offset 开始选取 @p range 个字节，视图与缓冲区共用这段数据。
+		 * 选择大于零的长度。有元素格式时，让起点和终点都落在元素边界上。
+		 * @note 在 D3D12 中，省略格式会创建原始视图。起点按 16 字节对齐，长度按 4 字节对齐。
+		 * @note 在 Vulkan 中访问纹素时，创建缓冲区选 UniformTexelBuffer 或 StorageTexelBuffer，
+		 * 创建视图时指定格式，并按设备的纹素缓冲区对齐要求选择起点。
+		 * @note 在 OpenGL 中选择纹理缓冲区支持的格式。如果只取一段，先确认设备支持范围绑定，
+		 * 再按 GL_TEXTURE_BUFFER_OFFSET_ALIGNMENT 对齐起点。
 		 * \~
 		 */
 		View CreateBufferView(std::size_t offset, std::size_t range, ResourceFlags const& flags);
@@ -664,22 +663,19 @@ export namespace fyuu_rhi {
 
 		/**
 		 * \~english
-		 * @brief Maps a host-visible or readback buffer interval.
-		 *
-		 * DeviceReadback mappings expose Read(), while HostVisible mappings expose
-		 * Write(). GPU work using the interval must already be complete. Textures
-		 * must first be copied into a buffer. The returned scope owns the mapping
-		 * and automatically unmaps it on destruction.
-		 * @note offset must be a multiple of MapOffsetAlignment. A zero size selects the
-		 * remaining bytes; the resolved size must be non-zero and a multiple of MapSizeAlignment.
-		 * @throws std::invalid_argument if the interval violates these portable alignment requirements.
-		 * @note Keep this Resource alive and do not move it while the mapping is active.
+		 * @brief Gives the CPU access to a range of buffer bytes.
+		 * After the GPU finishes using the range, call Write() on a HostVisible mapping
+		 * to upload data or Read() on a DeviceReadback mapping to inspect the result.
+		 * To read pixels, first copy the texture into a readback buffer.
+		 * @note A size of zero selects all bytes from the offset to the end.
+		 * Align the offset to MapOffsetAlignment and the byte count to MapSizeAlignment.
+		 * @throws std::invalid_argument if the resulting range is empty or misaligned.
 		 * \~chinese
-		 * @brief 映射主机可见或回读缓冲区的一个区间。
-		 * DeviceReadback 映射提供 Read()，HostVisible 映射提供 Write()。使用此区间的 GPU 工作须已完成。纹理须先复制到缓冲区。返回的作用域对象持有映射，并在析构时自动解除映射。
-		 * @note offset 须为 MapOffsetAlignment 的倍数。大小为零时选择剩余字节，实际大小须非零且为 MapSizeAlignment 的倍数。
-		 * @throws std::invalid_argument 区间不符合跨后端的对齐要求。
-		 * @note 映射有效期间须保持此 Resource 存活且不移动。
+		 * @brief 让 CPU 访问缓冲区中的一段数据。
+		 * 等 GPU 用完这段数据后，映射 HostVisible 缓冲区并调用 Write() 写入数据，
+		 * 或映射 DeviceReadback 缓冲区并调用 Read() 查看结果。要读取像素，先把纹理复制到读回缓冲区。
+		 * @note 大小填零表示从偏移处一直到末尾。偏移按 MapOffsetAlignment 对齐，字节数按 MapSizeAlignment 对齐。
+		 * @throws std::invalid_argument 选中的范围为空或没有对齐。
 		 * \~
 		 */
 		ResourceMapScope Map(ResourceDataRange range);
@@ -785,9 +781,11 @@ export namespace fyuu_rhi {
 
 	/**
 	 * \~english
-	 * @brief Scoped buffer mapping; its Resource must remain alive and unmoved until unmapping.
+	 * @brief Releases the mapping automatically when this object goes out of scope.
+	 * The mapping refers back to the resource. Finish using it before moving or releasing that resource.
 	 * \~chinese
-	 * @brief 带作用域的缓冲区映射。解除映射前，其 Resource 须存活且不能移动。
+	 * @brief 离开作用域时自动解除缓冲区映射。
+	 * 映射会用到原来的资源对象。等映射结束后，再移动或释放这个资源。
 	 * \~
 	 */
 	class ResourceMapScope {
