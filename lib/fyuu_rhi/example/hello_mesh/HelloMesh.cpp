@@ -1,4 +1,7 @@
 #include <version>
+#if !defined(__cpp_lib_modules) && defined(__cpp_lib_senders) && __cpp_lib_senders >= 202506L
+#include <execution>
+#endif // !defined(__cpp_lib_modules) && defined(__cpp_lib_senders) && __cpp_lib_senders >= 202506L
 #if !defined(__cpp_lib_modules)
 #include <exception>
 #include <memory>
@@ -18,9 +21,11 @@
 
 #include <array>
 
-#include <future>
+#include <atomic>
 
 #include <string_view>
+
+#include <format>
 
 #include <print>
 #endif // !defined(__cpp_lib_modules)
@@ -44,9 +49,16 @@ namespace {
 #endif // defined(FYUU_RHI_EXAMPLE_SHADER_BYTES)
 	};
 
-	/** @brief Transfers the submitted frame's resources and result to the window thread. */
+	enum class Status { Pending, Completed, Failed, Stopped };
+
+	/** @brief Reports command graph completion to the window thread. */
 	struct Receiver {
-		std::promise<fyuu_rhi::execution::CommandGraphResources> completion;
+#if defined(__cpp_lib_senders) && __cpp_lib_senders >= 202506L
+		using receiver_concept = std::execution::receiver_tag;
+#endif // defined(__cpp_lib_senders) && __cpp_lib_senders >= 202506L
+
+		std::atomic<Status>& status;
+		std::exception_ptr& failure;
 
 		struct Environment {};
 
@@ -54,19 +66,17 @@ namespace {
 			return {};
 		}
 
-		void RecoverBindings(fyuu_rhi::execution::CommandGraphResources&&) noexcept {
-		}
-
-		void set_value(fyuu_rhi::execution::CommandGraphResources&& resources) && noexcept {
-			completion.set_value(std::move(resources));
+		void set_value() && noexcept {
+			status.store(Status::Completed, std::memory_order_release);
 		}
 
 		void set_error(std::exception_ptr error) && noexcept {
-			completion.set_exception(std::move(error));
+			failure = std::move(error);
+			status.store(Status::Failed, std::memory_order_release);
 		}
 
 		void set_stopped() && noexcept {
-			completion.set_exception(std::make_exception_ptr(std::runtime_error("Draw stopped")));
+			status.store(Status::Stopped, std::memory_order_release);
 		}
 	};
 } // namespace
@@ -101,8 +111,11 @@ int main(int argc, char** argv) try {
 	boost::scope::scope_exit QuitSDL{[]() noexcept {
 		SDL_Quit();
 	}};
+	auto const title = std::format(
+	    "FyuuRHI Hello Mesh [{}]", s_example_backend_names[std::to_underlying(backend)]
+	);
 	std::unique_ptr<SDL_Window, decltype(&SDL_DestroyWindow)> window(
-	    SDL_CreateWindow("FyuuRHI Hello Mesh", 800, 600, s_example_window_flags),
+	    SDL_CreateWindow(title.c_str(), 800, 600, s_example_window_flags),
 	    SDL_DestroyWindow
 	);
 	if (!window) {
@@ -119,8 +132,14 @@ int main(int argc, char** argv) try {
 	auto const height = static_cast<std::uint32_t>(pixel_height);
 
 	Instance instance(backend, {.application_name = "HelloMesh", .engine_name = "FyuuRHI"});
-	auto adapters = instance.EnumeratePhysicalDevices();
-	auto device = adapters.BestPerformanceWith({.mesh_shader = true}).CreateLogicalDevice();
+	auto adapters = instance.EnumeratePhysicalDevices(
+	    Instance::PhysicalDeviceOrder::BestPerformance,
+	    Instance::PhysicalDevice::Capabilities{.mesh_shader = true}
+	);
+	if (adapters.empty()) {
+		throw std::runtime_error("The backend exposes no physical device with mesh shaders");
+	}
+	auto device = adapters.front().CreateLogicalDevice();
 	auto scheduler = device.CreateScheduler();
 
 	using Program = pipeline::SlangPipelineProgramDescriptor;
@@ -169,11 +188,11 @@ int main(int argc, char** argv) try {
 	auto depth_view = depth.CreateTextureView(0u, 1u, 0u, 1u, depth_flags);
 
 	auto graph = scheduler.schedule();
-	auto const color_slot = graph.RegisterResource();
-	auto const color_view_slot = graph.RegisterView();
-	auto const depth_slot = graph.RegisterResource();
-	auto const depth_view_slot = graph.RegisterView();
-	auto const pipeline_slot = graph.RegisterPipeline();
+	auto const color_slot = graph.RegisterResource(color);
+	auto const color_view_slot = graph.RegisterView(color_view);
+	auto const depth_slot = graph.RegisterResource(depth);
+	auto const depth_view_slot = graph.RegisterView(depth_view);
+	auto const pipeline_slot = graph.RegisterPipeline(pipeline);
 
 	auto draw = graph.CreateNode(QueueType::Graphics);
 	draw.Access({color_slot, AccessMode::Write, ResourceUsage::ColorAttachment, {}})
@@ -186,33 +205,45 @@ int main(int argc, char** argv) try {
 	        }
 	    })
 	    .Record(Viewport{.width = static_cast<float>(width), .height = static_cast<float>(height)})
+	    .Record(Scissor{.width = width, .height = height})
 	    .Record(BindPipeline{pipeline_slot})
 	    .Record(torus_meshlets)
 	    .Record(EndRendering{});
 	graph.CreateNode(QueueType::Present, draw)
 	    .Access({color_slot, AccessMode::Read, ResourceUsage::PresentationSource, {}})
 	    .Record(Present{.source = color_slot});
+	graph.SetPresentationTarget(target.handle);
 
-	Receiver receiver;
-	auto completion = receiver.completion.get_future();
-	auto operation = std::move(graph).connect(std::move(receiver));
-	operation.BindResource(color_slot, std::move(color));
-	operation.BindView(color_view_slot, std::move(color_view));
-	operation.BindResource(depth_slot, std::move(depth));
-	operation.BindView(depth_view_slot, std::move(depth_view));
-	operation.BindPipeline(pipeline_slot, std::move(pipeline));
-	operation.SetPresentationTarget(target.handle);
+	std::atomic<Status> status{Status::Pending};
+	std::exception_ptr failure;
+	auto operation = graph.connect(Receiver{status, failure});
 	operation.start();
-	auto frame = completion.get();
 
+	bool closing = false;
 	SDL_Event event;
-	while (SDL_WaitEvent(&event)) {
+	for (;;) {
+		auto const current = status.load(std::memory_order_acquire);
+		if (current == Status::Failed) {
+			std::rethrow_exception(failure);
+		}
+		if (current == Status::Stopped) {
+			throw std::runtime_error("Draw stopped");
+		}
+		if (current == Status::Pending) {
+			/// @brief Keep the operation and window alive until the receiver finishes.
+			if (!SDL_WaitEventTimeout(&event, 16)) {
+				continue;
+			}
+		} else if (closing) {
+			return 0;
+		} else if (!SDL_WaitEvent(&event)) {
+			throw std::runtime_error(SDL_GetError());
+		}
 		if (event.type == SDL_EVENT_QUIT || event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED ||
 		    (event.type == SDL_EVENT_KEY_DOWN && event.key.scancode == SDL_SCANCODE_ESCAPE)) {
-			return 0;
+			closing = true;
 		}
 	}
-	throw std::runtime_error(SDL_GetError());
 } catch (std::exception const& error) {
 	std::println(stderr, "FyuuRHIHelloMesh: {}", error.what());
 	return 1;

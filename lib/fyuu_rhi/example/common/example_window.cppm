@@ -17,6 +17,11 @@ import std;
 #endif // defined(__cpp_lib_modules)
 import fyuu_rhi;
 
+/// @brief Window title labels in fyuu_rhi::Backend order.
+export inline constexpr char const* s_example_backend_names[]{
+    "Default", "Vulkan", "OpenGL", "Direct3D 12", "Metal", "WebGPU"
+};
+
 export inline constexpr auto s_example_window_flags = SDL_WINDOW_HIGH_PIXEL_DENSITY
 #if defined(__APPLE__)
     | SDL_WINDOW_METAL

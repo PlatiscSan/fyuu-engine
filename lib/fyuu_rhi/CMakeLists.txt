@@ -19,6 +19,11 @@ if(PROJECT_IS_TOP_LEVEL)
 	endif()
 endif()
 
+if(EMSCRIPTEN AND NOT CMAKE_CXX_STDLIB_MODULES_JSON)
+	set(CMAKE_CXX_STDLIB_MODULES_JSON
+		"${EMSCRIPTEN_SYSROOT}/lib/wasm32-emscripten/libc++.modules.json")
+endif()
+
 if(NOT TARGET Plastic)
 	add_subdirectory(../plastic plastic)
 endif()
@@ -29,7 +34,7 @@ if(EMSCRIPTEN)
 endif()
 
 # Boost
-find_package(Boost CONFIG REQUIRED COMPONENTS locale scope hash2 multi_index)
+find_package(Boost CONFIG REQUIRED COMPONENTS locale scope hash2 lockfree smart_ptr unordered)
 
 # parallel programming
 find_package(PkgConfig REQUIRED)
@@ -65,11 +70,9 @@ find_package(frozen CONFIG REQUIRED)
 if(WIN32)
 	# DirectX
 	find_package(directx-headers CONFIG REQUIRED)
+	find_package(directx-dxc CONFIG REQUIRED)
 	find_package(directxtk12 CONFIG REQUIRED)
 	find_package(D3D12MemoryAllocator CONFIG REQUIRED)
-
-	# wil
-	find_package(wil CONFIG REQUIRED)
 endif(WIN32)
 
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/collect_sources.cmake)
@@ -103,14 +106,10 @@ collect_sources(${CMAKE_CURRENT_SOURCE_DIR}/src ""
 	sources
 )
 
-if(WIN32)
-	list(FILTER sources EXCLUDE REGEX ".*glad_glx\\.c$|.*glad_egl\\.c$|.*glad_x11\\.c$")
-elseif(ANDROID)
-	list(FILTER sources EXCLUDE REGEX ".*glad_glx\\.c$|.*glad_wgl\\.c$")
-elseif(APPLE)
-	list(FILTER sources EXCLUDE REGEX ".*glad_glx\\.c$|.*glad_egl\\.c$|.*glad_wgl\\.c$")
-elseif(UNIX)
-	list(FILTER sources EXCLUDE REGEX ".*glad_wgl\\.c$")
+if(ANDROID OR (UNIX AND NOT APPLE AND NOT EMSCRIPTEN))
+	set_source_files_properties(src/opengl/gl.c PROPERTIES COMPILE_DEFINITIONS GLAD_GLES2_USE_SYSTEM_EGL)
+elseif(NOT WIN32)
+	list(FILTER sources EXCLUDE REGEX "/gl[.]c$")
 endif()
 
 collect_cxx_modules(
@@ -131,6 +130,14 @@ target_include_directories(${PROJECT_NAME}
 )
 
 if(APPLE)
+	enable_language(OBJCXX)
+	set_target_properties(${PROJECT_NAME} PROPERTIES
+		OBJCXX_STANDARD 23
+		OBJCXX_STANDARD_REQUIRED ON
+		OBJCXX_EXTENSIONS OFF
+	)
+	target_sources(${PROJECT_NAME} PRIVATE src/metal/instance.mm src/metal/shared_handle.mm)
+	set_source_files_properties(src/metal/instance.mm src/metal/shared_handle.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
 	target_include_directories(
 		${PROJECT_NAME}
 		PRIVATE
@@ -139,10 +146,6 @@ if(APPLE)
 endif()
 	
 target_sources(${PROJECT_NAME}
-	PUBLIC FILE_SET CXX_MODULES FILES 
-		${interface_modules}
-	PUBLIC FILE_SET internal_modules TYPE CXX_MODULES FILES
-		${internal_modules}
 	PRIVATE 
 		${public_headers}
 	PRIVATE
@@ -159,13 +162,15 @@ target_compile_definitions(${PROJECT_NAME}
 
 target_link_libraries(${PROJECT_NAME}
 	PRIVATE
-		Boost::multi_index
 		#-- Boost
 		Boost::locale
 		Boost::scope
 		Boost::hash2
+		Boost::lockfree
+		Boost::smart_ptr
+		Boost::unordered
 		# parallel programming
-		TBB::tbb TBB::tbbmalloc TBB::tbbbind_2_5 TBB::tbbmalloc_proxy
+		TBB::tbb TBB::tbbmalloc
 		#-- Vulkan
 		Vulkan::Vulkan
 		GPUOpen::VulkanMemoryAllocator
@@ -183,6 +188,12 @@ target_link_libraries(${PROJECT_NAME}
 
 target_link_libraries(${PROJECT_NAME} PUBLIC Plastic)
 
+if(NOT APPLE)
+	target_link_libraries(${PROJECT_NAME} PRIVATE TBB::tbbbind_2_5 TBB::tbbmalloc_proxy)
+elseif(TARGET TBB::tbbmalloc_proxy)
+	target_link_libraries(${PROJECT_NAME} PRIVATE TBB::tbbmalloc_proxy)
+endif()
+
 if(TARGET VulkanHppModule)
 	target_link_libraries(${PROJECT_NAME} PRIVATE VulkanHppModule)
 endif()
@@ -196,8 +207,12 @@ if(WIN32)
 	)
 
 	target_link_libraries(${PROJECT_NAME}
+		PRIVATE
+			Microsoft::DirectXShaderCompiler
+			d3d12
+			dxgi
+			runtimeobject
 		PUBLIC			
-			WIL::WIL
 			Microsoft::DirectX-Headers
 			Microsoft::DirectXTK12
 			GPUOpen::D3D12MemoryAllocator
@@ -209,17 +224,20 @@ if(WIN32)
 	)
 elseif(UNIX AND NOT ANDROID AND NOT APPLE)
 	target_compile_definitions(${PROJECT_NAME} PRIVATE VK_USE_PLATFORM_WAYLAND_KHR VK_USE_PLATFORM_XLIB_KHR)
-	find_package(OpenGL REQUIRED COMPONENTS OpenGL EGL)
+	find_package(OpenGL REQUIRED COMPONENTS OpenGL EGL GLX)
 	find_package(X11 REQUIRED)
 	pkg_check_modules(WAYLAND_CLIENT REQUIRED IMPORTED_TARGET wayland-client)
+	pkg_check_modules(WAYLAND_EGL REQUIRED IMPORTED_TARGET wayland-egl)
 	pkg_check_modules(LIBDRM REQUIRED IMPORTED_TARGET libdrm)
 	target_link_libraries(
 		${PROJECT_NAME}
 		PRIVATE
 			OpenGL::OpenGL
 			OpenGL::EGL
+			OpenGL::GLX
 			X11::X11
 			PkgConfig::WAYLAND_CLIENT
+			PkgConfig::WAYLAND_EGL
 			PkgConfig::LIBDRM
 	)
 elseif(ANDROID)
@@ -229,6 +247,7 @@ elseif(ANDROID)
 		PRIVATE
 			EGL
 			GLESv3
+			${CMAKE_DL_LIBS}
 	)
 elseif(APPLE)
 	target_link_libraries(
@@ -241,6 +260,8 @@ elseif(APPLE)
 endif()
 
 disable_rtti(${PROJECT_NAME})
+include(cmake/storage_layout.cmake)
+fyuu_rhi_modules(${PROJECT_NAME})
 
 
 if(FYUU_RHI_BUILD_DOCUMENTATION)

@@ -3,6 +3,9 @@ module;
 #if !defined(__cpp_lib_modules)
 #include <cstddef>
 #include <stdexcept>
+#include <utility>
+
+#include <limits>
 
 #include <cstdint>
 #include <initializer_list>
@@ -18,11 +21,50 @@ module;
 #endif // !defined(__cpp_lib_modules)
 export module fyuu_rhi:resource;
 import plastic;
-import :native_operations;
+#if !defined(FYUU_RHI_MEASURE_STORAGE)
+import :storage_layout;
+#endif // !defined(FYUU_RHI_MEASURE_STORAGE)
 #if defined(__cpp_lib_modules)
 import std;
 #endif // defined(__cpp_lib_modules)
-import :view;
+
+#if !defined(FYUU_RHI_MEASURE_STORAGE)
+export namespace fyuu_rhi {
+	class ResourceGroupBuilder;
+	class Sampler;
+} // namespace fyuu_rhi
+
+namespace fyuu_rhi::execution::details {
+	class CommandExecutionBindings;
+} // namespace fyuu_rhi::execution::details
+
+namespace fyuu_rhi::execution {
+	/** @brief Only graph bindings may retain native handles for an operation. */
+	class CommandGraphBindingPassKey {
+		friend class details::CommandExecutionBindings;
+
+		CommandGraphBindingPassKey() noexcept = default;
+		CommandGraphBindingPassKey(CommandGraphBindingPassKey const&) = delete;
+	};
+} // namespace fyuu_rhi::execution
+#endif // !defined(FYUU_RHI_MEASURE_STORAGE)
+
+namespace fyuu_rhi::details {
+	struct LogicalDevice;
+	struct View;
+	struct Resource;
+	struct Sampler;
+
+#if !defined(FYUU_RHI_MEASURE_STORAGE)
+	/** @brief Only the group builder may borrow a native object for a binding operation. */
+	class ResourceGroupBindingPassKey {
+		friend class fyuu_rhi::ResourceGroupBuilder;
+
+		ResourceGroupBindingPassKey() noexcept = default;
+		ResourceGroupBindingPassKey(ResourceGroupBindingPassKey const&) = delete;
+	};
+#endif // !defined(FYUU_RHI_MEASURE_STORAGE)
+} // namespace fyuu_rhi::details
 
 export namespace fyuu_rhi {
 	/**
@@ -193,7 +235,6 @@ export namespace fyuu_rhi {
 		 */
 		R32G32B32Float,
 		AccelerationStructureInput,
-		AccelerationStructureScratch,
 		AccelerationStructure,
 
 		Count
@@ -475,21 +516,26 @@ export namespace fyuu_rhi {
 		std::uint32_t depth = 1u;
 	};
 
+	class View;
+#if defined(FYUU_RHI_MEASURE_STORAGE)
+	class Resource;
+#else
+
 	/**
 	 * \~english
-	 * @brief Move-only owner of either a buffer or texture.
+	 * @brief Move-only owner of a buffer, texture, or acceleration structure.
 	 *
 	 * Resources create their own views so backend and logical-device identity can
-	 * be validated without exposing native handles. During command execution a
-	 * Resource is moved into CommandGraphBindings and returned at completion.
+	 * be validated without exposing native handles. RegisterResource() shares the
+	 * native resource with the command graph.
 	 * \~chinese
-	 * @brief 持有缓冲区或纹理，仅可移动。
-	 * 资源创建自己的视图，以便校验后端和逻辑设备身份，无需公开原生句柄。执行命令时，Resource 移入 CommandGraphBindings，完成时归还。
+	 * @brief 持有缓冲区、纹理或加速结构，仅可移动。
+	 * 资源创建自己的视图，以便校验后端和逻辑设备身份，无需公开原生句柄。
+	 * RegisterResource() 让命令图与调用方共享原生资源。
 	 * \~
 	 */
 	class Resource {
 	public:
-		using ImplementationStorage = plastic::FastPimpl<struct ResourceImplementation, 256u>;
 		/**
 		 * \~english
 		 * @brief Portable byte alignment required for Map offsets on every backend.
@@ -508,199 +554,30 @@ export namespace fyuu_rhi {
 		static constexpr std::size_t MapSizeAlignment = 4u;
 
 	private:
-#if defined(_WIN32) && !defined(__EMSCRIPTEN__)
-		/**
-		 * \~english
-		 * @brief Authorizes only descriptor materialization for this backend.
-		 * @note Native handle conversion stays inside descriptor validation and native ownership
-		 * acquisition. Public object operations cannot perform this backend ABI conversion;
-		 * neither storage nor native extraction helpers are made accessible.
-		 * \~chinese
-		 * @brief 仅授权此后端生成原生描述符。
-		 * @note 原生句柄转换在描述符校验和获取原生资源所有权时完成。公开操作无法执行此后端的 ABI 转换，也无法访问存储或原生句柄提取函数。
-		 * \~
-		 */
-		friend PipelineResourceGroup CreatePipelineResourceGroup(
-		    d3d12::Pipeline*, std::uint32_t, std::span<pipeline::ResourceBinding const>
-		);
-#endif // defined(_WIN32) && !defined(__EMSCRIPTEN__)
-#if defined(__APPLE__) && !defined(__EMSCRIPTEN__)
-		/**
-		 * \~english
-		 * @brief Authorizes only descriptor materialization for this backend.
-		 * @note Native handle conversion stays inside descriptor validation and native ownership
-		 * acquisition. Public object operations cannot perform this backend ABI conversion;
-		 * neither storage nor native extraction helpers are made accessible.
-		 * \~chinese
-		 * @brief 仅授权此后端生成原生描述符。
-		 * @note 原生句柄转换在描述符校验和获取原生资源所有权时完成。公开操作无法执行此后端的 ABI 转换，也无法访问存储或原生句柄提取函数。
-		 * \~
-		 */
-		friend PipelineResourceGroup CreatePipelineResourceGroup(
-		    metal::Pipeline*, std::uint32_t, std::span<pipeline::ResourceBinding const>
-		);
-#endif // defined(__APPLE__) && !defined(__EMSCRIPTEN__)
-#if !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
-		/**
-		 * \~english
-		 * @brief Authorizes only descriptor materialization for this backend.
-		 * @note Native handle conversion stays inside descriptor validation and native ownership
-		 * acquisition. Public object operations cannot perform this backend ABI conversion;
-		 * neither storage nor native extraction helpers are made accessible.
-		 * \~chinese
-		 * @brief 仅授权此后端生成原生描述符。
-		 * @note 原生句柄转换在描述符校验和获取原生资源所有权时完成。公开操作无法执行此后端的 ABI 转换，也无法访问存储或原生句柄提取函数。
-		 * \~
-		 */
-		friend PipelineResourceGroup CreatePipelineResourceGroup(
-		    vulkan::Pipeline*, std::uint32_t, std::span<pipeline::ResourceBinding const>
-		);
-#endif // !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
-#if !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
-		/**
-		 * \~english
-		 * @brief Authorizes only descriptor materialization for this backend.
-		 * @note Native handle conversion stays inside descriptor validation and native ownership
-		 * acquisition. Public object operations cannot perform this backend ABI conversion;
-		 * neither storage nor native extraction helpers are made accessible.
-		 * \~chinese
-		 * @brief 仅授权此后端生成原生描述符。
-		 * @note 原生句柄转换在描述符校验和获取原生资源所有权时完成。公开操作无法执行此后端的 ABI 转换，也无法访问存储或原生句柄提取函数。
-		 * \~
-		 */
-		friend PipelineResourceGroup CreatePipelineResourceGroup(
-		    opengl::Pipeline*, std::uint32_t, std::span<pipeline::ResourceBinding const>
-		);
-#endif // !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
-		/**
-		 * \~english
-		 * @brief Authorizes only descriptor materialization for this backend.
-		 * @note Native handle conversion stays inside descriptor validation and native ownership
-		 * acquisition. Public object operations cannot perform this backend ABI conversion;
-		 * neither storage nor native extraction helpers are made accessible.
-		 * \~chinese
-		 * @brief 仅授权此后端生成原生描述符。
-		 * @note 原生句柄转换在描述符校验和获取原生资源所有权时完成。公开操作无法执行此后端的 ABI 转换，也无法访问存储或原生句柄提取函数。
-		 * \~
-		 */
-		friend PipelineResourceGroup CreatePipelineResourceGroup(
-		    webgpu::Pipeline*, std::uint32_t, std::span<pipeline::ResourceBinding const>
-		);
-#if defined(_WIN32) && !defined(__EMSCRIPTEN__)
-		/**
-		 * \~english
-		 * @brief Authorizes only this backend's complete graph execution operation.
-		 * @note This function resolves backend handles, validates the bound graph and retains
-		 * required GPU lifetimes. Public object operations cannot encode native commands;
-		 * authorizing the executor type or an extraction helper would widen this boundary.
-		 * \~chinese
-		 * @brief 仅授权此后端执行完整命令图。
-		 * @note 此函数解析后端句柄、校验已绑定的命令图并保持 GPU 资源存活。原生命令编码权限限制在此函数范围内。
-		 * \~
-		 */
-		friend execution::CompletionToken execution::ExecuteCommands(
-		    d3d12::CommandSchedulerContext*, execution::CommandExecutionBindings const&
-		);
-#endif // defined(_WIN32) && !defined(__EMSCRIPTEN__)
-#if defined(__APPLE__) && !defined(__EMSCRIPTEN__)
-		/**
-		 * \~english
-		 * @brief Authorizes only this backend's complete graph execution operation.
-		 * @note This function resolves backend handles, validates the bound graph and retains
-		 * required GPU lifetimes. Public object operations cannot encode native commands;
-		 * authorizing the executor type or an extraction helper would widen this boundary.
-		 * \~chinese
-		 * @brief 仅授权此后端执行完整命令图。
-		 * @note 此函数解析后端句柄、校验已绑定的命令图并保持 GPU 资源存活。原生命令编码权限限制在此函数范围内。
-		 * \~
-		 */
-		friend execution::CompletionToken execution::ExecuteCommands(
-		    metal::CommandSchedulerContext*, execution::CommandExecutionBindings const&
-		);
-#endif // defined(__APPLE__) && !defined(__EMSCRIPTEN__)
-#if !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
-		/**
-		 * \~english
-		 * @brief Authorizes only this backend's complete graph execution operation.
-		 * @note This function resolves backend handles, validates the bound graph and retains
-		 * required GPU lifetimes. Public object operations cannot encode native commands;
-		 * authorizing the executor type or an extraction helper would widen this boundary.
-		 * \~chinese
-		 * @brief 仅授权此后端执行完整命令图。
-		 * @note 此函数解析后端句柄、校验已绑定的命令图并保持 GPU 资源存活。原生命令编码权限限制在此函数范围内。
-		 * \~
-		 */
-		friend execution::CompletionToken execution::ExecuteCommands(
-		    vulkan::CommandSchedulerContext*, execution::CommandExecutionBindings const&
-		);
-#endif // !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
-#if !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
-		/**
-		 * \~english
-		 * @brief Authorizes only this backend's complete graph execution operation.
-		 * @note This function resolves backend handles, validates the bound graph and retains
-		 * required GPU lifetimes. Public object operations cannot encode native commands;
-		 * authorizing the executor type or an extraction helper would widen this boundary.
-		 * \~chinese
-		 * @brief 仅授权此后端执行完整命令图。
-		 * @note 此函数解析后端句柄、校验已绑定的命令图并保持 GPU 资源存活。原生命令编码权限限制在此函数范围内。
-		 * \~
-		 */
-		friend execution::CompletionToken execution::ExecuteCommands(
-		    opengl::CommandSchedulerContext*, execution::CommandExecutionBindings const&
-		);
-#endif // !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
-		/**
-		 * \~english
-		 * @brief Authorizes only this backend's complete graph execution operation.
-		 * @note This function resolves backend handles, validates the bound graph and retains
-		 * required GPU lifetimes. Public object operations cannot encode native commands;
-		 * authorizing the executor type or an extraction helper would widen this boundary.
-		 * \~chinese
-		 * @brief 仅授权此后端执行完整命令图。
-		 * @note 此函数解析后端句柄、校验已绑定的命令图并保持 GPU 资源存活。原生命令编码权限限制在此函数范围内。
-		 * \~
-		 */
-		friend execution::CompletionToken execution::ExecuteCommands(
-		    webgpu::CommandSchedulerContext*, execution::CommandExecutionBindings const&
-		);
-#if defined(_WIN32) && !defined(__EMSCRIPTEN__)
-		/**
-		 * \~english
-		 * @brief Authorizes same-device BLAS validation and native instance packing for TLAS creation.
-		 * @note Native acceleration addresses are not public resource data; only this creation
-		 * function may read them, after checking the BLAS type and logical device.
-		 * \~chinese
-		 * @brief 授权 TLAS 创建函数校验同一设备的 BLAS 并打包原生实例。
-		 * @note 原生加速结构地址属于内部资源数据。只有此创建函数可在确认 BLAS 类型和逻辑设备之后读取地址。
-		 * \~
-		 */
-		friend AccelerationStructureBuildResources CreateTopLevelAccelerationStructure(
-		    d3d12::LogicalDevice*, std::span<AccelerationStructureInstance const>
-		);
-#endif // defined(_WIN32) && !defined(__EMSCRIPTEN__)
-#if !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
-		/**
-		 * \~english
-		 * @brief Authorizes same-device BLAS validation and native instance packing for TLAS creation.
-		 * @note Native acceleration addresses are not public resource data; only this creation
-		 * function may read them, after checking the BLAS type and logical device.
-		 * \~chinese
-		 * @brief 授权 TLAS 创建函数校验同一设备的 BLAS 并打包原生实例。
-		 * @note 原生加速结构地址属于内部资源数据。只有此创建函数可在确认 BLAS 类型和逻辑设备之后读取地址。
-		 * \~
-		 */
-		friend AccelerationStructureBuildResources CreateTopLevelAccelerationStructure(
-		    vulkan::LogicalDevice*, std::span<AccelerationStructureInstance const>
-		);
-#endif // !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
-
-		ImplementationStorage m_impl;
+		plastic::FastPimpl<
+		    details::Resource,
+		    details::s_resource_storage_size,
+		    details::s_resource_storage_alignment>
+		    m_impl;
 
 	public:
 		Resource() noexcept;
 
-		explicit Resource(ImplementationStorage&& impl) noexcept;
+		explicit Resource(details::Resource&& impl) noexcept;
+
+		/** @brief Visits the native resource together with the command graph's bindings. */
+		void VisitNative(
+		    execution::CommandGraphBindingPassKey const&,
+		    auto const& Bind,
+		    auto& bindings
+		) const {
+			if (!m_impl) {
+				throw std::invalid_argument("Cannot bind an empty resource");
+			}
+			[&](auto const& impl, auto const& Invoke) {
+				std::visit<void>(Invoke, bindings, std::as_const(impl->native));
+			}(m_impl, Bind);
+		}
 
 		Resource(Resource const&) = delete;
 		Resource& operator=(Resource const&) = delete;
@@ -712,20 +589,69 @@ export namespace fyuu_rhi {
 			return static_cast<bool>(m_impl);
 		}
 
+		/** @brief Visits the builder and resource together for one binding. */
+		void VisitNative(
+		    details::ResourceGroupBindingPassKey const&,
+		    auto const& Bind,
+		    auto& builders
+		) const {
+			if (!m_impl) {
+				throw std::invalid_argument("Cannot bind an empty resource");
+			}
+			[&](auto const& impl, auto const& Invoke) {
+				std::visit<void>(Invoke, builders, std::as_const(impl->native));
+			}(m_impl, Bind);
+		}
+
 		/**
 		 * \~english
-		 * Creates a typed view over the byte range [offset, offset + range).
+		 * @brief Returns the GPU address of this bottom-level acceleration structure.
+		 * @throws std::logic_error if the resource has no BLAS address.
+		 * @throws std::overflow_error if the GPU address does not fit in std::uintptr_t.
 		 * \~chinese
-		 * 为字节区间 [offset, offset + range) 创建类型化视图。
+		 * @brief 返回此底层加速结构的 GPU 地址。
+		 * @throws std::logic_error 资源没有可用的 BLAS 地址。
+		 * @throws std::overflow_error GPU 地址超出 std::uintptr_t 的表示范围。
+		 * \~
+		 */
+		[[nodiscard]] std::uintptr_t GetBottomLevelAddress() const;
+
+		/**
+		 * \~english
+		 * @brief Creates a view over the nonempty byte range [offset, offset + range).
+		 * @note D3D12 uses a raw view when no format is specified. Its offset must be a
+		 * multiple of 16 bytes and its length a multiple of 4 bytes. Typed views require
+		 * both values to be multiples of the element size.
+		 * @note Vulkan requires a buffer created with UniformTexelBuffer or StorageTexelBuffer
+		 * and an explicit view format. The offset must satisfy the device's texel buffer
+		 * alignment and the range must contain whole texels.
+		 * @note OpenGL requires a texture buffer format and whole texels. A subrange
+		 * requires range binding support and an offset aligned to GL_TEXTURE_BUFFER_OFFSET_ALIGNMENT.
+		 * \~chinese
+		 * @brief 为非空字节区间 [offset, offset + range) 创建视图。
+		 * @note D3D12 未指定格式时创建原始视图，偏移须为 16 字节的倍数，长度须为
+		 * 4 字节的倍数。类型化视图的偏移和长度均须为元素大小的倍数。
+		 * @note Vulkan 要求创建缓冲区时指定 UniformTexelBuffer 或 StorageTexelBuffer，
+		 * 创建视图时指定格式。偏移须满足设备的纹素缓冲区对齐要求，范围须包含完整的纹素。
+		 * @note OpenGL 要求使用纹理缓冲区支持的格式，范围须包含完整的纹素。选择子区间时，
+		 * 设备须支持范围绑定，偏移须按 GL_TEXTURE_BUFFER_OFFSET_ALIGNMENT 对齐。
 		 * \~
 		 */
 		View CreateBufferView(std::size_t offset, std::size_t range, ResourceFlags const& flags);
 
 		/**
 		 * \~english
-		 * Creates a view over the selected mip and array-layer ranges.
+		 * @brief Creates a view over the selected mip and array-layer ranges.
+		 * @note D3D12 storage and attachment views select one mip level.
+		 * Cube ranges count individual faces.
+		 * @note Vulkan requires the image's format. OpenGL also supports compatible view formats.
+		 * For a 3D image on either backend, select array layer zero with a count of one.
+		 * Each selected mip covers its full depth.
 		 * \~chinese
-		 * 为选定的 mip 和数组层范围创建视图。
+		 * @brief 为选定的 mip 和数组层范围创建视图。
+		 * @note D3D12 存储视图和附件视图只选择一个 mip 级别。立方体视图的层范围按面计算。
+		 * @note Vulkan 视图须使用图像原格式。OpenGL 也可使用兼容的视图格式。
+		 * 这两个后端的 3D 图像均选取第 0 层，层数为 1，每个选定的 mip 级别均覆盖其完整深度。
 		 * \~
 		 */
 		View CreateTextureView(
@@ -735,33 +661,6 @@ export namespace fyuu_rhi {
 		    std::size_t arr_layer_cnt,
 		    ResourceFlags const& flags
 		);
-
-		/**
-		 * \~english
-		 * Returns the byte size; calling this on a texture is an error.
-		 * \~chinese
-		 * 返回字节数。对纹理调用会报错。
-		 * \~
-		 */
-		std::size_t GetBufferSize() const;
-
-		/**
-		 * \~english
-		 * Returns the immutable creation flags.
-		 * \~chinese
-		 * 返回不可变的创建标志。
-		 * \~
-		 */
-		ResourceFlags GetFlags() const noexcept;
-
-		/**
-		 * \~english
-		 * Returns texture dimensions; calling this on a buffer is an error.
-		 * \~chinese
-		 * 返回纹理尺寸。对缓冲区调用会报错。
-		 * \~
-		 */
-		ResourceTextureExtent GetTextureExtent() const;
 
 		/**
 		 * \~english
@@ -788,6 +687,104 @@ export namespace fyuu_rhi {
 
 	/**
 	 * \~english
+	 * @brief Move-only interpretation of a range within a Resource.
+	 *
+	 * A View does not replace Resource ownership. Bind both the Resource and View
+	 * to a graph when a command needs state transitions as well as a native view.
+	 * \~chinese
+	 * @brief 描述 Resource 中一段范围的仅可移动视图。
+	 * 资源的所有权仍由 Resource 持有。当命令同时需要资源状态转换和原生视图时，应将 Resource 和 View 一同绑定到命令图。
+	 * \~
+	 */
+	class View {
+	private:
+		plastic::FastPimpl<
+		    details::View,
+		    details::s_view_storage_size,
+		    details::s_view_storage_alignment>
+		    m_impl;
+
+		/** @brief Only the buffer factory can pair a validated byte range with its native view.
+		 * @note The public constructors cannot accept a backend view.
+		 */
+		friend View Resource::CreateBufferView(
+		    std::size_t offset,
+		    std::size_t range,
+		    ResourceFlags const& flags
+		);
+
+		/** @brief Only the texture factory can pair validated subresources with their native view.
+		 * @note The public constructors cannot accept a backend view.
+		 */
+		friend View Resource::CreateTextureView(
+		    std::size_t base_mip_lvl,
+		    std::size_t mip_lvl_cnt,
+		    std::size_t base_arr_layer,
+		    std::size_t arr_layer_cnt,
+		    ResourceFlags const& flags
+		);
+
+		explicit View(details::View&& impl) noexcept;
+
+	public:
+		View() noexcept;
+
+		/** @brief Visits the native view together with the command graph's bindings. */
+		void VisitNative(
+		    execution::CommandGraphBindingPassKey const&,
+		    auto const& Bind,
+		    auto& bindings
+		) const {
+			if (!m_impl) {
+				throw std::invalid_argument("Cannot bind an empty view");
+			}
+			[&](auto const& impl, auto const& Invoke) {
+				std::visit<void>(Invoke, bindings, std::as_const(impl->native));
+			}(m_impl, Bind);
+		}
+
+		View(View const&) = delete;
+		View& operator=(View const&) = delete;
+		View(View&& other) noexcept;
+		View& operator=(View&& other) noexcept;
+		~View() noexcept;
+
+		explicit operator bool() const noexcept {
+			return static_cast<bool>(m_impl);
+		}
+
+		/** @brief Visits the builder and view together for one binding. */
+		void VisitNative(
+		    details::ResourceGroupBindingPassKey const&,
+		    auto const& Bind,
+		    auto& builders
+		) const {
+			if (!m_impl) {
+				throw std::invalid_argument("Cannot bind an empty view");
+			}
+			[&](auto const& impl, auto const& Invoke) {
+				std::visit<void>(Invoke, builders, std::as_const(impl->native));
+			}(m_impl, Bind);
+		}
+
+		/** @brief Visits the builder, view and sampler together for a combined binding. */
+		void VisitNative(
+		    details::ResourceGroupBindingPassKey const& key,
+		    auto const& Bind,
+		    auto& builders,
+		    Sampler const& sampler
+		) const {
+			if (!m_impl) {
+				throw std::invalid_argument("Cannot bind an empty view");
+			}
+			[&](auto const& impl, auto const& source, auto const& Invoke) {
+				source.VisitNative(key, Invoke, builders, impl->native);
+			}(m_impl, sampler, Bind);
+		}
+	};
+
+	/**
+	 * \~english
 	 * @brief Scoped buffer mapping; its Resource must remain alive and unmoved until unmapping.
 	 * \~chinese
 	 * @brief 带作用域的缓冲区映射。解除映射前，其 Resource 须存活且不能移动。
@@ -800,7 +797,7 @@ export namespace fyuu_rhi {
 		std::size_t m_offset = 0u;
 		std::size_t m_size = 0u;
 		bool m_writable = false;
-		void (*m_Unmap)(void*, ResourceDataRange, bool) noexcept = nullptr;
+		void (*Unmap)(void*, ResourceDataRange, bool) noexcept = nullptr;
 
 		/**
 		 * \~english
@@ -820,10 +817,10 @@ export namespace fyuu_rhi {
 		    std::size_t offset,
 		    std::size_t size,
 		    bool writable,
-		    void (*Unmap)(void*, ResourceDataRange, bool) noexcept
+		    void (*UnmapCallback)(void*, ResourceDataRange, bool) noexcept
 		) noexcept :
 		    m_context(context), m_data(data), m_offset(offset), m_size(size), m_writable(writable),
-		    m_Unmap(Unmap) {
+		    Unmap(UnmapCallback) {
 		}
 
 	public:
@@ -870,35 +867,123 @@ export namespace fyuu_rhi {
 		 */
 		void Write(std::span<std::byte const> data);
 	};
+#endif // defined(FYUU_RHI_MEASURE_STORAGE)
 
 	/**
 	 * \~english
 	 * @brief Instance of a triangle BLAS with a row-major 3x4 transform.
+	 * @note Set bottom_level to a BLAS GPU address from the TLAS device. Keep the BLAS alive while the TLAS uses it.
 	 * \~chinese
 	 * @brief 使用行主序 3×4 变换矩阵的三角形 BLAS 实例。
+	 * @note bottom_level 使用与 TLAS 同一设备上的 BLAS GPU 地址。TLAS 使用该地址期间须保持 BLAS 存活。
 	 * \~
 	 */
 	struct AccelerationStructureInstance {
-		Resource const* bottom_level = nullptr;
+		std::uintptr_t bottom_level = 0;
 		float transform[12]{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
 		std::uint32_t instance_id = 0u;
 		std::uint32_t hit_group_offset = 0u;
 		std::uint8_t mask = 0xffu;
 	};
 
-	/**
-	 * \~english
-	 * @brief Resources used by an acceleration structure build.
-	 * @note Supply a separate packed float3 vertex buffer for BLAS input.
-	 * \~chinese
-	 * @brief 构建加速结构所用的资源。
-	 * @note BLAS 输入使用单独的紧密排列 float3 顶点缓冲区。
-	 * \~
-	 */
-	struct AccelerationStructureBuildResources {
-		Resource structure;
-		Resource scratch;
-		Resource instance_input;
+	enum class AddressMode : std::uint8_t {
+		Unknown = 0,
+		ClampToEdge,
+		Repeat,
+		MirroredRepeat,
 	};
 
+	enum class FilterMode : std::uint8_t {
+		Unknown = 0,
+		Nearest,
+		Linear,
+	};
+
+	enum class MipmapFilterMode : std::uint8_t {
+		Unknown = 0,
+		Nearest,
+		Linear,
+	};
+
+	enum class CompareFunction : std::uint8_t {
+		Unknown = 0,
+		Never,
+		Less,
+		Equal,
+		LessEqual,
+		Greater,
+		NotEqual,
+		GreaterEqual,
+		Always,
+	};
+
+	/**
+	 * \~english
+	 * @brief Immutable filtering, addressing, comparison, anisotropy, and LOD state.
+	 * \~chinese
+	 * @brief 不可变的过滤、寻址、比较、各向异性和细节层级状态。
+	 * \~
+	 */
+	struct SamplerDescriptor {
+		AddressMode address_mode_u = AddressMode::Unknown;
+		AddressMode address_mode_v = AddressMode::Unknown;
+		AddressMode address_mode_w = AddressMode::Unknown;
+		FilterMode mag_filter = FilterMode::Unknown;
+		FilterMode min_filter = FilterMode::Unknown;
+		MipmapFilterMode mipmap_filter = MipmapFilterMode::Unknown;
+		std::uint8_t max_anisotropy = 1u; ///< A value of 1 disables anisotropic filtering.
+		CompareFunction compare_function = CompareFunction::Unknown;
+		float min_lod = 0.0f;
+		float max_lod = std::numeric_limits<float>::max();
+	};
+
+#if defined(FYUU_RHI_MEASURE_STORAGE)
+	class Sampler;
+#else
+	/**
+	 * \~english
+	 * @brief Move-only owner of immutable texture-sampling state.
+	 * \~chinese
+	 * @brief 持有不可变纹理采样状态，仅可移动。
+	 * \~
+	 */
+	class Sampler {
+	private:
+		plastic::FastPimpl<
+		    details::Sampler,
+		    details::s_sampler_storage_size,
+		    details::s_sampler_storage_alignment>
+		    m_impl;
+
+	public:
+		Sampler() noexcept;
+
+		explicit Sampler(details::Sampler&& impl) noexcept;
+
+		Sampler(Sampler const&) = delete;
+		Sampler& operator=(Sampler const&) = delete;
+		Sampler(Sampler&& other) noexcept;
+		Sampler& operator=(Sampler&& other) noexcept;
+		~Sampler() noexcept;
+
+		explicit operator bool() const noexcept {
+			return static_cast<bool>(m_impl);
+		}
+
+		/** @brief Visits the builder and sampler together for one binding. */
+		void VisitNative(
+		    details::ResourceGroupBindingPassKey const&,
+		    auto const& Bind,
+		    auto& builders,
+		    auto const&... views
+		) const {
+			if (!m_impl) {
+				throw std::invalid_argument("Cannot bind an empty sampler");
+			}
+			[&](auto const& impl, auto const& Invoke) {
+				std::visit<void>(Invoke, builders, views..., std::as_const(impl->native));
+			}(m_impl, Bind);
+		}
+	};
+#endif // defined(FYUU_RHI_MEASURE_STORAGE)
 } // namespace fyuu_rhi

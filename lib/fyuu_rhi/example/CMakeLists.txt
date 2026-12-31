@@ -7,7 +7,6 @@ if(NOT CMAKE_RUNTIME_OUTPUT_DIRECTORY)
 endif()
 
 if(WIN32)
-	find_package(directx-dxc CONFIG REQUIRED)
 	cmake_path(GET DIRECTX_DXC_TOOL PARENT_PATH dxc_runtime_directory)
 	set(example_runtime_directory "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}")
 	if(CMAKE_CONFIGURATION_TYPES AND NOT example_runtime_directory MATCHES "\\$<")
@@ -48,13 +47,12 @@ function(add_fyuu_rhi_graphics_example target source shader)
 	set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${shader_file}")
 
 	cmake_push_check_state(RESET)
-	set(CMAKE_REQUIRED_INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}")
 	if(MSVC)
 		set(CMAKE_REQUIRED_FLAGS "/Zc:preprocessor")
 	endif()
 	check_cxx_source_compiles("
 constexpr unsigned char source[]{
-#embed \"${shader}\"
+#embed \"${shader_file}\"
 };
 static_assert(sizeof(source) > 0);
 int main() {}

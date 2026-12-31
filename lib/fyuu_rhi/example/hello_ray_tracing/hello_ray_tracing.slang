@@ -1,8 +1,9 @@
-[vk::binding(0, 0)]
-RaytracingAccelerationStructure scene : register(t0);
-[vk::binding(1, 0)]
-[format("rgba8")]
-RWTexture2D<float4> outputImage : register(u1);
+struct SceneParameters {
+    RaytracingAccelerationStructure scene;
+    [format("rgba8")]
+    RWTexture2D<float4> outputImage;
+};
+ParameterBlock<SceneParameters> Scene;
 
 struct RayPayload {
     float distance;
@@ -26,7 +27,7 @@ RayPayload traceScene(float3 origin, float3 direction, uint flags) {
     const uint hitGroupStride = 1;
     const uint missIndex = 0;
     RayPayload payload = {0.0, float3(0.0), 0};
-    TraceRay(scene, flags, instanceMask, hitGroup, hitGroupStride, missIndex, ray, payload);
+    TraceRay(Scene.scene, flags, instanceMask, hitGroup, hitGroupStride, missIndex, ray, payload);
     return payload;
 }
 
@@ -99,7 +100,7 @@ void rayGeneration() {
             color = lerp(color, reflectedColor, floorReflectance);
         }
     }
-    outputImage[pixel] = float4(pow(saturate(color), 1.0 / 2.2), 1.0);
+    Scene.outputImage[pixel] = float4(pow(saturate(color), 1.0 / 2.2), 1.0);
 }
 
 [shader("miss")]

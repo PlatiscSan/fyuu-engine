@@ -5,7 +5,9 @@
   "dependencies": [
     "boost-hash2",
     "boost-locale",
-    "boost-multi-index",
+    "boost-lockfree",
+    "boost-smart-ptr",
+    "boost-unordered",
     "boost-scope",
     { "name": "d3d12-memory-allocator", "platform": "windows" },
     "dawn",
@@ -22,6 +24,6 @@
     "tbb",
     "vulkan",
     "vulkan-memory-allocator",
-    { "name": "wil", "platform": "windows" }
+    "vulkan-validationlayers"
   ]
 }

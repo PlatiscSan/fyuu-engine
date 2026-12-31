@@ -1,4 +1,7 @@
 #include <version>
+#if !defined(__cpp_lib_modules) && defined(__cpp_lib_senders) && __cpp_lib_senders >= 202506L
+#include <execution>
+#endif // !defined(__cpp_lib_modules) && defined(__cpp_lib_senders) && __cpp_lib_senders >= 202506L
 #if !defined(__cpp_lib_modules)
 #include <exception>
 #include <memory>
@@ -17,11 +20,13 @@
 
 #include <array>
 
-#include <future>
+#include <atomic>
 
 #include <string_view>
 
 #include <span>
+
+#include <format>
 
 #include <print>
 #endif // !defined(__cpp_lib_modules)
@@ -49,7 +54,7 @@ namespace {
 
 	/** @brief Places a scaled unit cube in the scene using the RHI's row-major transform. */
 	fyuu_rhi::AccelerationStructureInstance PlaceBox(
-	    fyuu_rhi::Resource const* cube,
+	    std::uintptr_t cube_address,
 	    std::array<float, 3> const& center,
 	    std::array<float, 3> const& size,
 	    Material material
@@ -57,15 +62,22 @@ namespace {
 		auto const [x, y, z] = center;
 		auto const [width, height, depth] = size;
 		return {
-		    .bottom_level = cube,
+		    .bottom_level = cube_address,
 		    .transform = {width, 0.0f, 0.0f, x, 0.0f, height, 0.0f, y, 0.0f, 0.0f, depth, z},
 		    .instance_id = static_cast<std::uint32_t>(material)
 		};
 	}
 
-	/** @brief Returns the submitted resources or an error to the window thread. */
+	enum class Status { Pending, Completed, Failed, Stopped };
+
+	/** @brief Reports command graph completion to the window thread. */
 	struct Receiver {
-		std::promise<fyuu_rhi::execution::CommandGraphResources> completion;
+#if defined(__cpp_lib_senders) && __cpp_lib_senders >= 202506L
+		using receiver_concept = std::execution::receiver_tag;
+#endif // defined(__cpp_lib_senders) && __cpp_lib_senders >= 202506L
+
+		std::atomic<Status>& status;
+		std::exception_ptr& failure;
 
 		struct Environment {};
 
@@ -73,21 +85,17 @@ namespace {
 			return {};
 		}
 
-		void RecoverBindings(fyuu_rhi::execution::CommandGraphResources&&) noexcept {
-		}
-
-		void set_value(fyuu_rhi::execution::CommandGraphResources&& resources) && noexcept {
-			completion.set_value(std::move(resources));
+		void set_value() && noexcept {
+			status.store(Status::Completed, std::memory_order_release);
 		}
 
 		void set_error(std::exception_ptr error) && noexcept {
-			completion.set_exception(std::move(error));
+			failure = std::move(error);
+			status.store(Status::Failed, std::memory_order_release);
 		}
 
 		void set_stopped() && noexcept {
-			completion.set_exception(
-			    std::make_exception_ptr(std::runtime_error("Ray tracing stopped"))
-			);
+			status.store(Status::Stopped, std::memory_order_release);
 		}
 	};
 } // namespace
@@ -114,8 +122,11 @@ int main(int argc, char** argv) try {
 	boost::scope::scope_exit QuitSDL{[]() noexcept {
 		SDL_Quit();
 	}};
+	auto const title = std::format(
+	    "FyuuRHI Hello Ray Tracing [{}]", s_example_backend_names[std::to_underlying(backend)]
+	);
 	std::unique_ptr<SDL_Window, decltype(&SDL_DestroyWindow)> window(
-	    SDL_CreateWindow("FyuuRHI Hello Ray Tracing", 800, 600, s_example_window_flags),
+	    SDL_CreateWindow(title.c_str(), 800, 600, s_example_window_flags),
 	    SDL_DestroyWindow
 	);
 	if (!window) {
@@ -132,10 +143,16 @@ int main(int argc, char** argv) try {
 	auto const height = static_cast<std::uint32_t>(pixel_height);
 
 	Instance instance(backend, {.application_name = "HelloRayTracing", .engine_name = "FyuuRHI"});
-	auto adapters = instance.EnumeratePhysicalDevices();
-	auto device =
-	    adapters.BestPerformanceWith({.ray_tracing_pipeline = true, .acceleration_structure = true})
-	        .CreateLogicalDevice();
+	auto adapters = instance.EnumeratePhysicalDevices(
+	    Instance::PhysicalDeviceOrder::BestPerformance,
+	    Instance::PhysicalDevice::Capabilities{
+	        .ray_tracing_pipeline = true, .acceleration_structure = true
+	    }
+	);
+	if (adapters.empty()) {
+		throw std::runtime_error("The backend exposes no physical device with ray tracing");
+	}
+	auto device = adapters.front().CreateLogicalDevice();
 	auto scheduler = device.CreateScheduler();
 
 	constexpr auto cube_vertices = [] {
@@ -168,22 +185,23 @@ int main(int argc, char** argv) try {
 
 	constexpr auto cube_vertex_count = static_cast<std::uint32_t>(cube_vertices.size());
 	auto blas = device.CreateBottomLevelAccelerationStructure(cube_vertex_count);
+	auto const cube_address = blas.GetBottomLevelAddress();
 	constexpr float floor_thickness = 0.12f, blue_height = 1.8f, copper_height = 1.05f;
 	std::array const instances{
 	    PlaceBox(
-	        &blas.structure,
+	        cube_address,
 	        {0.0f, -floor_thickness / 2, 0.0f},
 	        {12.0f, floor_thickness, 12.0f},
 	        Material::Ground
 	    ),
 	    PlaceBox(
-	        &blas.structure,
+	        cube_address,
 	        {-0.95f, blue_height / 2, 0.0f},
 	        {1.25f, blue_height, 1.25f},
 	        Material::Blue
 	    ),
 	    PlaceBox(
-	        &blas.structure,
+	        cube_address,
 	        {0.95f, copper_height / 2, -0.4f},
 	        {1.3f, copper_height, 1.3f},
 	        Material::Copper
@@ -224,57 +242,28 @@ int main(int argc, char** argv) try {
 	};
 	auto output = device.CreateTexture(width, height, 1u, 1u, output_flags);
 	auto output_view = output.CreateTextureView(0u, 1u, 0u, 1u, output_flags);
-	std::array const bindings{
-	    pipeline::ResourceBinding{
-	        .slot = 0u,
-	        .value = pipeline::BindingValue::FromAccelerationStructure(tlas.structure)
-	    },
-	    pipeline::ResourceBinding{
-	        .slot = 1u,
-	        .value = pipeline::BindingValue::FromView(output_view)
-	    }
-	};
-	auto resource_group = pipeline.CreatePipelineResourceGroup(0u, bindings);
+	auto group_builder = pipeline.CreateResourceGroupBuilder("Scene");
+	group_builder.BindAccelerationStructure("scene", tlas);
+	group_builder.BindView("outputImage", output_view);
+	auto resource_group = group_builder.Build();
 
 	auto graph = scheduler.schedule();
-	auto const geometry_slot = graph.RegisterResource();
-	auto const blas_slot = graph.RegisterResource();
-	auto const blas_scratch_slot = graph.RegisterResource();
-	auto const instances_slot = graph.RegisterResource();
-	auto const tlas_slot = graph.RegisterResource();
-	auto const tlas_scratch_slot = graph.RegisterResource();
-	auto const output_slot = graph.RegisterResource();
-	auto const pipeline_slot = graph.RegisterPipeline();
-	auto const group_slot = graph.RegisterResourceGroup();
+	auto const geometry_slot = graph.RegisterResource(geometry);
+	auto const blas_slot = graph.RegisterResource(blas);
+	auto const tlas_slot = graph.RegisterResource(tlas);
+	auto const output_slot = graph.RegisterResource(output);
+	auto const pipeline_slot = graph.RegisterPipeline(pipeline);
+	auto const group_slot = graph.RegisterResourceGroup(resource_group);
 
 	auto build_blas = graph.CreateNode(QueueType::Compute);
 	build_blas
 	    .Access({geometry_slot, AccessMode::Read, ResourceUsage::AccelerationStructureInput, {}})
 	    .Access({blas_slot, AccessMode::Write, ResourceUsage::AccelerationStructure, {}})
-	    .Access(
-	        {blas_scratch_slot, AccessMode::Write, ResourceUsage::AccelerationStructureScratch, {}}
-	    )
-	    .Record(
-	        BuildAccelerationStructure{
-	            .destination = blas_slot,
-	            .input = geometry_slot,
-	            .scratch = blas_scratch_slot
-	        }
-	    );
+	    .Record(BuildAccelerationStructure{.destination = blas_slot, .input = geometry_slot});
 	auto build_tlas = graph.CreateNode(QueueType::Compute, build_blas);
 	build_tlas.Access({blas_slot, AccessMode::Read, ResourceUsage::AccelerationStructure, {}})
-	    .Access({instances_slot, AccessMode::Read, ResourceUsage::AccelerationStructureInput, {}})
 	    .Access({tlas_slot, AccessMode::Write, ResourceUsage::AccelerationStructure, {}})
-	    .Access(
-	        {tlas_scratch_slot, AccessMode::Write, ResourceUsage::AccelerationStructureScratch, {}}
-	    )
-	    .Record(
-	        BuildAccelerationStructure{
-	            .destination = tlas_slot,
-	            .input = instances_slot,
-	            .scratch = tlas_scratch_slot
-	        }
-	    );
+	    .Record(BuildAccelerationStructure{.destination = tlas_slot});
 	auto trace = graph.CreateNode(QueueType::Compute, build_tlas);
 	trace.Access({blas_slot, AccessMode::Read, ResourceUsage::AccelerationStructure, {}})
 	    .Access({tlas_slot, AccessMode::Read, ResourceUsage::AccelerationStructure, {}})
@@ -285,31 +274,38 @@ int main(int argc, char** argv) try {
 	graph.CreateNode(QueueType::Present, trace)
 	    .Access({output_slot, AccessMode::Read, ResourceUsage::PresentationSource, {}})
 	    .Record(Present{.source = output_slot});
+	graph.SetPresentationTarget(target.handle);
 
-	Receiver receiver;
-	auto completion = receiver.completion.get_future();
-	auto operation = std::move(graph).connect(std::move(receiver));
-	operation.BindResource(geometry_slot, std::move(geometry));
-	operation.BindResource(blas_slot, std::move(blas.structure));
-	operation.BindResource(blas_scratch_slot, std::move(blas.scratch));
-	operation.BindResource(instances_slot, std::move(tlas.instance_input));
-	operation.BindResource(tlas_slot, std::move(tlas.structure));
-	operation.BindResource(tlas_scratch_slot, std::move(tlas.scratch));
-	operation.BindResource(output_slot, std::move(output));
-	operation.BindPipeline(pipeline_slot, std::move(pipeline));
-	operation.BindResourceGroup(group_slot, std::move(resource_group));
-	operation.SetPresentationTarget(target.handle);
+	std::atomic<Status> status{Status::Pending};
+	std::exception_ptr failure;
+	auto operation = graph.connect(Receiver{status, failure});
 	operation.start();
-	auto frame = completion.get();
 
+	bool closing = false;
 	SDL_Event event;
-	while (SDL_WaitEvent(&event)) {
+	for (;;) {
+		auto const current = status.load(std::memory_order_acquire);
+		if (current == Status::Failed) {
+			std::rethrow_exception(failure);
+		}
+		if (current == Status::Stopped) {
+			throw std::runtime_error("Ray tracing stopped");
+		}
+		if (current == Status::Pending) {
+			/// @brief Keep the operation and window alive until the receiver finishes.
+			if (!SDL_WaitEventTimeout(&event, 16)) {
+				continue;
+			}
+		} else if (closing) {
+			return 0;
+		} else if (!SDL_WaitEvent(&event)) {
+			throw std::runtime_error(SDL_GetError());
+		}
 		if (event.type == SDL_EVENT_QUIT || event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED ||
 		    (event.type == SDL_EVENT_KEY_DOWN && event.key.scancode == SDL_SCANCODE_ESCAPE)) {
-			return 0;
+			closing = true;
 		}
 	}
-	throw std::runtime_error(SDL_GetError());
 } catch (std::exception const& error) {
 	std::println(stderr, "FyuuRHIHelloRayTracing: {}", error.what());
 	return 1;

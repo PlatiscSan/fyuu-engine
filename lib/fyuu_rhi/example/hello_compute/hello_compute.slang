@@ -1,6 +1,8 @@
-[vk::binding(0, 0)]
-[format("rgba8")]
-RWTexture2D<float4> outputImage : register(u0);
+struct OutputParameters {
+    [format("rgba8")]
+    WTexture2D<float4> outputImage;
+};
+ParameterBlock<OutputParameters> Output;
 
 float3 escapeColor(float iteration) {
     const float3 deepBlue = float3(0.025, 0.045, 0.105);
@@ -15,7 +17,7 @@ float3 escapeColor(float iteration) {
 [numthreads(COMPUTE_TILE_SIZE, COMPUTE_TILE_SIZE, 1)]
 void computeMain(uint3 dispatchThread : SV_DispatchThreadID) {
     uint width, height;
-    outputImage.GetDimensions(width, height);
+    Output.outputImage.GetDimensions(width, height);
     uint2 pixel = dispatchThread.xy;
     if (any(pixel >= uint2(width, height))) {
         return;
@@ -33,10 +35,10 @@ void computeMain(uint3 dispatchThread : SV_DispatchThreadID) {
         float radiusSquared = dot(z, z);
         if (radiusSquared > escapeRadiusSquared) {
             float smoothIteration = float(iteration) + 2.0 - log2(0.5 * log2(radiusSquared));
-            outputImage[pixel] = float4(escapeColor(smoothIteration), 1.0);
+            Output.outputImage.Store(pixel, float4(escapeColor(smoothIteration), 1.0));
             return;
         }
     }
     const float3 inside = float3(0.017, 0.024, 0.045);
-    outputImage[pixel] = float4(inside, 1.0);
+    Output.outputImage.Store(pixel, float4(inside, 1.0));
 }

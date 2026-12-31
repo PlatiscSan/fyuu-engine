@@ -27,22 +27,40 @@ cmake --build build --config RelWithDebInfo --target FyuuRHIExamples
 
 应用目标链接 `FyuuRHI`，编译应用和标准库模块时关闭 RTTI。
 
+Windows 上使用 WebGPU 时，将同一份 `directx-dxc` 包中的 `dxcompiler.dll` 和 `dxil.dll` 放在可执行文件旁。图形示例会在构建时复制这两个库。
+
+构建浏览器 WebGPU 目标时，激活 Emscripten，将 `VCPKG_ROOT` 指向 vcpkg 安装目录。安装 Ninja 和本机 C++ 编译器后，在 FyuuRHI 目录执行以下命令。
+
+```sh
+cmake --preset wasm
+cmake --build --preset wasm
+```
+
+该预设将 `wasm32-emscripten` 依赖安装到 `cmake-build/rhi-wasm/vcpkg_installed`，为主机构建 Slang 代码生成工具，为 WebAssembly 构建 Slang 静态编译器库。
+
+浏览器 WebGPU 构建使用 Web Worker 并行准备命令图节点。请在安全上下文中部署应用并启用跨源隔离，使 Worker 能共享 WebAssembly 内存。在应用页面设置以下 HTTP 响应头。
+
+```http
+Cross-Origin-Opener-Policy: same-origin
+Cross-Origin-Embedder-Policy: require-corp
+```
+
 ```cpp
 import std;
 import fyuu_rhi;
 
 void SubmitBufferCopy(
     fyuu_rhi::execution::CommandScheduler& scheduler,
-    fyuu_rhi::Resource source,
-    fyuu_rhi::Resource destination,
+    fyuu_rhi::Resource const& source,
+    fyuu_rhi::Resource const& destination,
+    std::size_t size,
     auto receiver
 ) {
     using namespace fyuu_rhi::execution;
 
     auto graph = scheduler.schedule();
-    auto const input = graph.RegisterResource();
-    auto const output = graph.RegisterResource();
-    auto const size = source.GetBufferSize();
+    auto const input = graph.RegisterResource(source);
+    auto const output = graph.RegisterResource(destination);
     BufferRange const range{.size = size};
 
     graph.CreateNode(QueueType::Transfer)
@@ -50,17 +68,19 @@ void SubmitBufferCopy(
         .Access({output, AccessMode::Write, ResourceUsage::CopyDestination, range})
         .Record(CopyBuffer{.source = input, .destination = output, .size = size});
 
-    auto operation = std::move(graph).connect(std::move(receiver));
-    operation.BindResource(input, std::move(source));
-    operation.BindResource(output, std::move(destination));
+    auto operation = graph.connect(std::move(receiver));
     operation.start();
 }
 ```
 
-## Linux EGL 直连显示
+`operation` 必须存活到接收器开始执行 `set_value()`、`set_error()` 或 `set_stopped()`。示例中的 `start()` 同步完成，因此可以用局部变量保存操作状态。
 
-创建 OpenGL 实例时，将 `InstanceDescriptor::egl_drm_master_fd` 设为具有 master 权限的 DRM 主设备文件描述符。呈现前通过 DRM 设置活动显示模式。实例会复制该描述符，并使用支持 DRM 输出和 EGLStream 的 EGL 驱动。
+## Linux 直连显示
 
-将 `DrmPlatformHandle{crtc_id}` 绑定为呈现目标，并以 `PresentationMode::FullScreen` 录制 `Present`。CRTC 标识所选 DRM 设备上的活动显示控制器。如果指定 `Present::fullscreen_resolution`，它必须与活动显示模式一致。在销毁调度器前保持 DRM master 权限和已配置的显示模式。
+配置活动显示模式，绑定 `DrmPlatformHandle{master_fd, crtc_id}`，并以 `PresentationMode::FullScreen` 录制 `Present`。传入具有 master 权限的 DRM 主设备描述符，后端会在提交时复制它。请保留 master 权限和配置好的输出模式，直到调度器销毁。如果指定 `Present::fullscreen_resolution`，它必须与活动模式一致。
+
+Vulkan 在驱动支持时一并启用 `VK_KHR_display`、`VK_EXT_direct_mode_display` 和 `VK_EXT_acquire_drm_display`。它要求该 CRTC 上有一个活动连接器，并按活动分辨率选择刷新率最接近的显示模式。
+
+OpenGL 在首次 DRM 呈现时打开独立的 EGL display 和 context。每帧读回颜色纹理，再上传到呈现 context，原有渲染资源可继续使用。DRM 设备需要 OpenGL 4.5，以及支持 DRM 输出和 EGLStream 的 EGL 驱动。
 
 [Apache License 2.0](LICENSE.txt)

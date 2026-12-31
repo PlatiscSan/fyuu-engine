@@ -12,10 +12,15 @@ import plastic;
 #if defined(__cpp_lib_modules)
 import std;
 #endif // defined(__cpp_lib_modules)
+import :core;
+import :storage_layout;
 import :resource;
-import :sampler;
 import :pipeline;
 import :execution;
+
+namespace fyuu_rhi::details {
+	struct LogicalDevice;
+} // namespace fyuu_rhi::details
 
 export namespace fyuu_rhi {
 
@@ -31,22 +36,36 @@ export namespace fyuu_rhi {
 	 * \~
 	 */
 	class LogicalDevice {
-	public:
-		using ImplementationStorage = plastic::FastPimpl<struct LogicalDeviceImplementation, 384u>;
-
 	private:
-		ImplementationStorage m_impl;
+		plastic::FastPimpl<
+		    details::LogicalDevice,
+		    details::s_logical_device_storage_size,
+		    details::s_logical_device_storage_alignment> m_impl;
 
 	public:
 		LogicalDevice() noexcept;
 
-		LogicalDevice(ImplementationStorage&& impl) noexcept;
+		LogicalDevice(details::LogicalDevice&& impl) noexcept;
 
 		LogicalDevice(LogicalDevice const&) = delete;
 		LogicalDevice& operator=(LogicalDevice const&) = delete;
 		LogicalDevice(LogicalDevice&& other) noexcept;
 		LogicalDevice& operator=(LogicalDevice&& other) noexcept;
 		~LogicalDevice() noexcept;
+
+		/**
+		 * \~english
+		 * @brief Replaces this device's borrowed sinks. An empty list removes them all.
+		 * @note WebGPU resources retain the device. Keep sinks alive until unbound or
+		 * until the last device reference is released.
+		 * @note On failure the previous list remains bound. Do not rebind from a sink callback.
+		 * \~chinese
+		 * @brief 替换此设备借用的日志接收器。空列表解除此设备的全部绑定。
+		 * @note WebGPU 资源持有设备引用。须保持接收器有效，直到解除绑定或释放最后一份设备引用。
+		 * @note 失败时原列表保持有效。不得在接收器回调中重新绑定。
+		 * \~
+		 */
+		void RebindSinks(std::span<log::Sink* const> sinks);
 
 		explicit operator bool() const noexcept {
 			return static_cast<bool>(m_impl);
@@ -63,23 +82,21 @@ export namespace fyuu_rhi {
 
 		/**
 		 * \~english
-		 * Allocates a BLAS and scratch for a non-indexed triangle list.
+		 * Creates a BLAS for a non-indexed triangle list. Supply packed float3 vertices at build time.
 		 * \~chinese
-		 * 为无索引的三角形列表分配底层加速结构（BLAS）和暂存缓冲区。
+		 * 为无索引三角形列表创建底层加速结构（BLAS）。构建时提供紧密排列的 float3 顶点。
 		 * \~
 		 */
-		AccelerationStructureBuildResources CreateBottomLevelAccelerationStructure(
-		    std::uint32_t vertex_count
-		);
+		Resource CreateBottomLevelAccelerationStructure(std::uint32_t vertex_count);
 
 		/**
 		 * \~english
-		 * Allocates a TLAS, scratch, and packed instance input.
+		 * Creates a TLAS that owns its packed instance input.
 		 * \~chinese
-		 * 分配顶层加速结构（TLAS）、暂存缓冲区和打包的实例输入。
+		 * 创建持有已打包实例输入的顶层加速结构（TLAS）。
 		 * \~
 		 */
-		AccelerationStructureBuildResources CreateTopLevelAccelerationStructure(
+		Resource CreateTopLevelAccelerationStructure(
 		    std::span<AccelerationStructureInstance const> instances
 		);
 

@@ -1,0 +1,62 @@
+name: Metal Test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build FyuuRHI and Metal examples
+    runs-on: macos-15
+    env:
+      BUILD_DIR: ${{ github.workspace }}/cmake-build/metal
+      VCPKG_ROOT: ${{ github.workspace }}/.vcpkg
+      VCPKG_TARGET_TRIPLET: arm64-osx
+      MACOSX_DEPLOYMENT_TARGET: '15.0'
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Fetch metal-cpp and read the vcpkg baseline
+        id: dependencies
+        run: |
+          git submodule update --init -- lib/fyuu_rhi/external/metal-cpp
+          baseline=$(jq -er '."builtin-baseline"' lib/fyuu_rhi/vcpkg.json)
+          echo "baseline=$baseline" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v6
+        with:
+          repository: microsoft/vcpkg
+          ref: ${{ steps.dependencies.outputs.baseline }}
+          path: .vcpkg
+          persist-credentials: false
+
+      - name: Prepare LLVM and vcpkg
+        run: |
+          brew install llvm ninja pkgconf
+          llvm="$(brew --prefix llvm)/bin"
+          "$llvm/clang++" --version
+          "$llvm/clang-scan-deps" --version
+          echo "$llvm" >> "$GITHUB_PATH"
+          echo "SDKROOT=$(xcrun --sdk macosx --show-sdk-path)" >> "$GITHUB_ENV"
+          "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics
+
+      - name: Configure FyuuRHI
+        env:
+          CC: clang
+          CXX: clang++
+          OBJCXX: clang++
+        run: |
+          export PKG_CONFIG_PATH="$BUILD_DIR/vcpkg_installed/$VCPKG_TARGET_TRIPLET/lib/pkgconfig"
+          cmake -S lib/fyuu_rhi -B "$BUILD_DIR" -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" \
+            -DVCPKG_TARGET_TRIPLET="$VCPKG_TARGET_TRIPLET" \
+            -DVCPKG_INSTALL_OPTIONS=--clean-after-build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DFYUU_RHI_BUILD_EXAMPLES=ON
+
+      - name: Compile and link
+        run: |
+          cmake --build "$BUILD_DIR" --parallel 3 \
+            --target FyuuRHI FyuuRHIHelloCompute FyuuRHIHelloTriangle

@@ -22,10 +22,7 @@ EXCLUDE_SYMBOLS        = fyuu_rhi::details::* \
 
 INPUT                  = lib/fyuu_rhi/module/core.cppm \
                          lib/fyuu_rhi/module/instance.cppm \
-                         lib/fyuu_rhi/module/physical_device.cppm \
                          lib/fyuu_rhi/module/logical_device.cppm \
                          lib/fyuu_rhi/module/resource.cppm \
-                         lib/fyuu_rhi/module/view.cppm \
-                         lib/fyuu_rhi/module/sampler.cppm \
                          lib/fyuu_rhi/module/pipeline.cppm \
                          lib/fyuu_rhi/module/execution.cppm

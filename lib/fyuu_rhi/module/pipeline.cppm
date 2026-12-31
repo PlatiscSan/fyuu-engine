@@ -2,15 +2,21 @@ module;
 #include <version>
 #if !defined(__cpp_lib_modules)
 #include <cstddef>
+#include <stdexcept>
 #include <utility>
+
+#include <vector>
+
 #include <string>
+
 #include <limits>
 
 #include <cstdint>
-#include <type_traits>
 
 #include <optional>
 #include <variant>
+
+#include <string_view>
 
 #include <filesystem>
 
@@ -18,13 +24,17 @@ module;
 #endif // !defined(__cpp_lib_modules)
 export module fyuu_rhi:pipeline;
 import plastic;
-import :native_operations;
 #if defined(__cpp_lib_modules)
 import std;
 #endif // defined(__cpp_lib_modules)
 import :resource;
-import :view;
-import :sampler;
+#if !defined(FYUU_RHI_MEASURE_STORAGE)
+import :storage_layout;
+#endif // !defined(FYUU_RHI_MEASURE_STORAGE)
+
+namespace fyuu_rhi {
+	struct DummyResourceGroupBuilder;
+} // namespace fyuu_rhi
 
 export namespace fyuu_rhi::pipeline {
 
@@ -77,17 +87,9 @@ export namespace fyuu_rhi::pipeline {
 			std::string value;
 		};
 
-		enum class Optimization : std::uint8_t {
-			None,
-			Default,
-			High,
-			Max
-		};
+		enum class Optimization : std::uint8_t { None, Default, High, Max };
 
-		enum class MatrixLayout : std::uint8_t {
-			RowMajor,
-			ColumnMajor
-		};
+		enum class MatrixLayout : std::uint8_t { RowMajor, ColumnMajor };
 
 		std::span<Module const> modules{};
 		std::span<EntryPoint const> entry_points{};
@@ -98,10 +100,7 @@ export namespace fyuu_rhi::pipeline {
 		bool enable_debug_info = false;
 	};
 
-	enum class VertexInputRate : std::uint8_t {
-		Vertex,
-		Instance
-	};
+	enum class VertexInputRate : std::uint8_t { Vertex, Instance };
 
 	struct VertexBufferLayout {
 		std::uint32_t slot = 0;
@@ -130,10 +129,7 @@ export namespace fyuu_rhi::pipeline {
 		TriangleStrip
 	};
 
-	enum class IndexFormat : std::uint8_t {
-		Uint16,
-		Uint32
-	};
+	enum class IndexFormat : std::uint8_t { Uint16, Uint32 };
 
 	struct PrimitiveState {
 		PrimitiveTopology topology = PrimitiveTopology::TriangleList;
@@ -143,16 +139,9 @@ export namespace fyuu_rhi::pipeline {
 		std::optional<IndexFormat> strip_index_format;
 	};
 
-	enum class FrontFace : std::uint8_t {
-		CounterClockwise,
-		Clockwise
-	};
+	enum class FrontFace : std::uint8_t { CounterClockwise, Clockwise };
 
-	enum class CullMode : std::uint8_t {
-		None,
-		Front,
-		Back
-	};
+	enum class CullMode : std::uint8_t { None, Front, Back };
 
 	struct DepthBiasState {
 		std::int32_t constant = 0;
@@ -225,13 +214,7 @@ export namespace fyuu_rhi::pipeline {
 		OneMinusConstant
 	};
 
-	enum class BlendOperation : std::uint8_t {
-		Add,
-		Subtract,
-		ReverseSubtract,
-		Min,
-		Max
-	};
+	enum class BlendOperation : std::uint8_t { Add, Subtract, ReverseSubtract, Min, Max };
 
 	struct BlendComponent {
 		BlendFactor source_factor = BlendFactor::One;
@@ -255,13 +238,13 @@ export namespace fyuu_rhi::pipeline {
 
 	constexpr ColorWriteMask operator|(ColorWriteMask lhs, ColorWriteMask rhs) noexcept {
 		return static_cast<ColorWriteMask>(
-			static_cast<std::uint8_t>(lhs) | static_cast<std::uint8_t>(rhs)
+		    static_cast<std::uint8_t>(lhs) | static_cast<std::uint8_t>(rhs)
 		);
 	}
 
 	constexpr ColorWriteMask operator&(ColorWriteMask lhs, ColorWriteMask rhs) noexcept {
 		return static_cast<ColorWriteMask>(
-			static_cast<std::uint8_t>(lhs) & static_cast<std::uint8_t>(rhs)
+		    static_cast<std::uint8_t>(lhs) & static_cast<std::uint8_t>(rhs)
 		);
 	}
 
@@ -356,283 +339,116 @@ export namespace fyuu_rhi::pipeline {
 
 	/**
 	 * \~english
-	 * @brief One value supplied while materializing an immutable resource group.
-	 *
-	 * The factories borrow their arguments only during resource-group creation.
-	 * FromBuffer records a base byte offset and range; BindResourceGroup may add a
-	 * per-submission offset without rebuilding the public resource group.
+	 * @brief A global shader parameter or one of its nested members.
 	 * \~chinese
-	 * @brief 生成不可变资源组时提供的一项绑定值。
-	 * 工厂仅在资源组创建时借用参数。FromBuffer 记录基础字节偏移和范围，BindResourceGroup 可添加逐次提交的偏移，无需重建公开资源组。
+	 * @brief 全局着色器参数或其嵌套成员。
 	 * \~
 	 */
-	class BindingValue {
-	private:
-		struct BufferBinding {
-			Resource const* buffer;
-			std::size_t offset = 0;
-			std::size_t size = PipelineWholeBuffer;
-		};
-
-		using ViewBinding = View const*;
-		using SamplerBinding = Sampler const*;
-
-		struct AccelerationStructureBinding {
-			Resource const* structure;
-		};
-
-		struct CombinedBinding {
-			View const* view;
-			Sampler const* sampler;
-		};
-
-		using Value = std::variant<BufferBinding, ViewBinding, SamplerBinding, CombinedBinding,
-		    AccelerationStructureBinding>;
-		Value m_value;
-
-		template <class T>
-		explicit BindingValue(T&& value) noexcept
-			: m_value(std::forward<T>(value)) {
-
-		}
-
-	public:
-		static BindingValue FromBuffer(
-			Resource const& buffer,
-			std::size_t offset = 0,
-			std::size_t size = PipelineWholeBuffer
-		) noexcept {
-			return BindingValue(BufferBinding{ &buffer, offset, size });
-		}
-
-		static BindingValue FromView(View const& view) noexcept {
-			return BindingValue(ViewBinding{ &view });
-		}
+	struct GlobalVariableMetadata {
+		enum class Kind : std::uint8_t { ParameterBlock, Struct, Resource, Value };
 
 		/**
 		 * \~english
-		 * Binds a top-level acceleration structure for shader traversal.
+		 * @brief Local variable name. Only member names form paths within a parameter block.
 		 * \~chinese
-		 * 绑定供着色器遍历的顶层加速结构。
+		 * @brief 变量在当前作用域中的名称。参数块内的路径仅由成员名组成。
 		 * \~
 		 */
-		static BindingValue FromAccelerationStructure(Resource const& structure) noexcept {
-			return BindingValue(AccelerationStructureBinding{&structure});
-		}
-
-		Resource const* BoundAccelerationStructure() const noexcept {
-			auto const* binding = std::get_if<AccelerationStructureBinding>(&m_value);
-			return binding ? binding->structure : nullptr;
-		}
-
+		std::string name;
 		/**
 		 * \~english
-		 * Binds a sampler declared independently from its sampled texture.
+		 * @brief Slang type name, using the element type for arrays and parameter blocks.
 		 * \~chinese
-		 * 绑定与采样纹理分别声明的采样器。
+		 * @brief Slang 类型名。数组取元素类型，参数块取其内容类型。
 		 * \~
 		 */
-		static BindingValue FromSampler(Sampler const& sampler) noexcept {
-			return BindingValue(SamplerBinding{ &sampler });
-		}
-
+		std::string type_name;
 		/**
 		 * \~english
-		 * Binds one logical combined texture/sampler declaration. Backends whose
-		 * native ABI separates them materialize two adjacent native bindings.
+		 * @brief Direct members in declaration order.
 		 * \~chinese
-		 * 绑定一个逻辑组合纹理采样器。原生 ABI 将其分开的后端会创建两个相邻的原生绑定。
+		 * @brief 按声明顺序排列的直接成员。
 		 * \~
 		 */
-		static BindingValue FromCombined(
-			View const& view,
-			Sampler const& sampler
-		) noexcept {
-			return BindingValue(CombinedBinding{ &view, &sampler });
-		}
-
-		Resource const* Buffer() const noexcept {
-			if (auto const* binding = std::get_if<BufferBinding>(&m_value)) {
-				return binding->buffer;
-			}
-			return nullptr;
-		}
-
-		View const* BoundView() const noexcept {
-			if (auto const* binding = std::get_if<ViewBinding>(&m_value)) {
-				return *binding;
-			}
-			if (auto const* binding = std::get_if<CombinedBinding>(&m_value)) {
-				return binding->view;
-			}
-			return nullptr;
-		}
-
-		Sampler const* BoundSampler() const noexcept {
-			if (auto const* binding = std::get_if<SamplerBinding>(&m_value)) {
-				return *binding;
-			}
-			if (auto const* binding = std::get_if<CombinedBinding>(&m_value)) {
-				return binding->sampler;
-			}
-			return nullptr;
-		}
-
-		std::size_t Offset() const noexcept {
-			auto binding = std::get_if<BufferBinding>(&m_value);
-			return binding ? binding->offset : 0;
-		}
-
-		std::size_t Size() const noexcept {
-			auto binding = std::get_if<BufferBinding>(&m_value);
-			return binding ? binding->size : PipelineWholeBuffer;
-		}
-	};
-
-	/**
-	 * \~english
-	 * Supplies one array element of one reflected slot in a pipeline space.
-	 * \~chinese
-	 * 提供管线空间中某个反射槽位的一个数组元素。
-	 * \~
-	 */
-	struct ResourceBinding {
-		std::uint32_t slot = 0;
-		std::uint32_t array_element = 0;
-		BindingValue value;
-	};
-
-	struct BindingMetadata {
+		std::vector<GlobalVariableMetadata> members;
+		/**
+		 * \~english
+		 * @brief Resource type and access requirements. Empty for non-resource variables.
+		 * \~chinese
+		 * @brief 资源类型和访问要求。非资源变量的标志为空。
+		 * \~
+		 */
 		ResourceFlags flags;
-		std::uint32_t slot = 0;
-		std::uint32_t space = 0;
+		/**
+		 * \~english
+		 * @brief Total array element count across all dimensions, or 1 for a non-array.
+		 * \~chinese
+		 * @brief 数组所有维度的元素总数，非数组为 1。
+		 * \~
+		 */
 		std::uint32_t count = 1;
 		/**
 		 * \~english
-		 * Native binding index of the sampler half of a combined texture/sampler
-		 * binding, as the target's own layout reports it. It equals @c slot when
-		 * that layout does not distinguish the two halves, which is the case for
-		 * every target whose native ABI has no combined sampler.
+		 * @brief Category of the variable or array element.
 		 * \~chinese
-		 * 目标布局报告的组合纹理采样器中采样器部分的原生绑定索引。如果布局不区分两部分，该值等于 @c slot。原生 ABI 不提供组合采样器的目标均采用此规则。
+		 * @brief 变量或数组元素的类别。
 		 * \~
 		 */
-		std::uint32_t sampler_slot = 0;
+		Kind kind = Kind::Value;
 	};
 
 } // namespace fyuu_rhi::pipeline
 
+namespace fyuu_rhi::details {
+	struct ResourceGroup;
+	struct ResourceGroupBuilder;
+	struct Pipeline;
+} // namespace fyuu_rhi::details
+
 export namespace fyuu_rhi {
-	// A resource group is created for one pipeline space and is immutable after
-	// creation. BindingValue borrows the uniquely owned objects only while the
-	// group is being created. Each backend implementation must retain whatever
-	// native ownership its materialized descriptors require.
+#if !defined(FYUU_RHI_MEASURE_STORAGE)
 	/**
 	 * \~english
-	 * @brief Move-only immutable materialization of one reflected pipeline space.
+	 * @brief Move-only, immutable collection of named resource bindings.
 	 *
-	 * Create it from the Pipeline that defines the ABI. At recording time bind it
-	 * to the same space and optionally provide additional buffer offsets.
+	 * The group name is independent of the shader's binding locations.
 	 * \~chinese
-	 * @brief 一个反射管线空间的不可变原生资源组，仅可移动。
-	 * 使用定义 ABI 的 Pipeline 创建该资源组。录制命令时绑定到同一个空间，并可提供额外的缓冲区偏移。
+	 * @brief 保存具名资源绑定的不可变资源组，仅可移动。
+	 * 资源组名与着色器的绑定位置相互独立。
 	 * \~
 	 */
-	class PipelineResourceGroup {
-	public:
-		using ImplementationStorage = plastic::FastPimpl<struct PipelineResourceGroupImplementation, 160u>;
-
+	class ResourceGroup {
 	private:
-#if defined(_WIN32) && !defined(__EMSCRIPTEN__)
-		/**
-		 * \~english
-		 * @brief Authorizes only this backend's complete graph execution operation.
-		 * @note This function resolves backend handles, validates the bound graph and retains
-		 * required GPU lifetimes. Public object operations cannot encode native commands;
-		 * authorizing the executor type or an extraction helper would widen this boundary.
-		 * \~chinese
-		 * @brief 仅授权此后端执行完整命令图。
-		 * @note 此函数解析后端句柄、校验已绑定的命令图并保持 GPU 资源存活。原生命令编码权限限制在此函数范围内。
-		 * \~
-		 */
-		friend execution::CompletionToken execution::ExecuteCommands(
-		    d3d12::CommandSchedulerContext*, execution::CommandExecutionBindings const&
-		);
-#endif // defined(_WIN32) && !defined(__EMSCRIPTEN__)
-#if defined(__APPLE__) && !defined(__EMSCRIPTEN__)
-		/**
-		 * \~english
-		 * @brief Authorizes only this backend's complete graph execution operation.
-		 * @note This function resolves backend handles, validates the bound graph and retains
-		 * required GPU lifetimes. Public object operations cannot encode native commands;
-		 * authorizing the executor type or an extraction helper would widen this boundary.
-		 * \~chinese
-		 * @brief 仅授权此后端执行完整命令图。
-		 * @note 此函数解析后端句柄、校验已绑定的命令图并保持 GPU 资源存活。原生命令编码权限限制在此函数范围内。
-		 * \~
-		 */
-		friend execution::CompletionToken execution::ExecuteCommands(
-		    metal::CommandSchedulerContext*, execution::CommandExecutionBindings const&
-		);
-#endif // defined(__APPLE__) && !defined(__EMSCRIPTEN__)
-#if !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
-		/**
-		 * \~english
-		 * @brief Authorizes only this backend's complete graph execution operation.
-		 * @note This function resolves backend handles, validates the bound graph and retains
-		 * required GPU lifetimes. Public object operations cannot encode native commands;
-		 * authorizing the executor type or an extraction helper would widen this boundary.
-		 * \~chinese
-		 * @brief 仅授权此后端执行完整命令图。
-		 * @note 此函数解析后端句柄、校验已绑定的命令图并保持 GPU 资源存活。原生命令编码权限限制在此函数范围内。
-		 * \~
-		 */
-		friend execution::CompletionToken execution::ExecuteCommands(
-		    vulkan::CommandSchedulerContext*, execution::CommandExecutionBindings const&
-		);
-#endif // !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
-#if !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
-		/**
-		 * \~english
-		 * @brief Authorizes only this backend's complete graph execution operation.
-		 * @note This function resolves backend handles, validates the bound graph and retains
-		 * required GPU lifetimes. Public object operations cannot encode native commands;
-		 * authorizing the executor type or an extraction helper would widen this boundary.
-		 * \~chinese
-		 * @brief 仅授权此后端执行完整命令图。
-		 * @note 此函数解析后端句柄、校验已绑定的命令图并保持 GPU 资源存活。原生命令编码权限限制在此函数范围内。
-		 * \~
-		 */
-		friend execution::CompletionToken execution::ExecuteCommands(
-		    opengl::CommandSchedulerContext*, execution::CommandExecutionBindings const&
-		);
-#endif // !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
-		/**
-		 * \~english
-		 * @brief Authorizes only this backend's complete graph execution operation.
-		 * @note This function resolves backend handles, validates the bound graph and retains
-		 * required GPU lifetimes. Public object operations cannot encode native commands;
-		 * authorizing the executor type or an extraction helper would widen this boundary.
-		 * \~chinese
-		 * @brief 仅授权此后端执行完整命令图。
-		 * @note 此函数解析后端句柄、校验已绑定的命令图并保持 GPU 资源存活。原生命令编码权限限制在此函数范围内。
-		 * \~
-		 */
-		friend execution::CompletionToken execution::ExecuteCommands(
-		    webgpu::CommandSchedulerContext*, execution::CommandExecutionBindings const&
-		);
-		ImplementationStorage m_impl;
+		plastic::FastPimpl<
+		    details::ResourceGroup,
+		    details::s_resource_group_storage_size,
+		    details::s_resource_group_storage_alignment>
+		    m_impl;
 
 	public:
-		PipelineResourceGroup() noexcept;
+		ResourceGroup() noexcept;
 
-		explicit PipelineResourceGroup(ImplementationStorage&& impl) noexcept;
+		explicit ResourceGroup(details::ResourceGroup&& impl) noexcept;
 
-		PipelineResourceGroup(PipelineResourceGroup const&) = delete;
-		PipelineResourceGroup& operator=(PipelineResourceGroup const&) = delete;
-		PipelineResourceGroup(PipelineResourceGroup&& other) noexcept;
-		PipelineResourceGroup& operator=(PipelineResourceGroup&& other) noexcept;
-		~PipelineResourceGroup() noexcept;
+		/** @brief Visits the native group together with the command graph's bindings. */
+		void VisitNative(
+		    execution::CommandGraphBindingPassKey const&,
+		    auto const& Bind,
+		    auto& bindings
+		) const {
+			if (!m_impl) {
+				throw std::invalid_argument("Cannot bind an empty resource group");
+			}
+			[&](auto const& impl, auto const& Invoke) {
+				std::visit<void>(Invoke, bindings, std::as_const(impl->native));
+			}(m_impl, Bind);
+		}
+
+		ResourceGroup(ResourceGroup const&) = delete;
+		ResourceGroup& operator=(ResourceGroup const&) = delete;
+		ResourceGroup(ResourceGroup&& other) noexcept;
+		ResourceGroup& operator=(ResourceGroup&& other) noexcept;
+		~ResourceGroup() noexcept;
 
 		explicit operator bool() const noexcept {
 			return static_cast<bool>(m_impl);
@@ -640,111 +456,126 @@ export namespace fyuu_rhi {
 
 		/**
 		 * \~english
-		 * Returns the logical shader space/set supplied at creation.
+		 * @brief Returns the group name passed to @c Pipeline::CreateResourceGroupBuilder().
 		 * \~chinese
-		 * 返回创建时提供的逻辑着色器空间或描述符集。
+		 * @brief 返回调用 @c Pipeline::CreateResourceGroupBuilder() 时指定的资源组名。
 		 * \~
 		 */
-		std::uint32_t Space() const noexcept;
+		[[nodiscard]] std::string_view GetName() const noexcept;
+	};
 
+	/**
+	 * @brief Builds one resource group and retains the native handles of each bound resource.
+	 * @note Bind paths consist of dot-separated variable names relative to the selected group,
+	 * such as @c surface.albedo. Select array elements with @c array_element.
+	 * @note The caller may move or destroy each input after its Bind call returns.
+	 */
+	class ResourceGroupBuilder {
+	private:
+		plastic::FastPimpl<
+		    details::ResourceGroupBuilder,
+		    details::s_resource_group_builder_storage_size,
+		    details::s_resource_group_builder_storage_alignment>
+		    m_impl;
+
+		/** @brief Validates the builder before visiting its binding operands. */
+		void VisitNative(auto const& Bind, auto const& object, auto const&... others) {
+			if (!m_impl) {
+				throw std::logic_error("Cannot bind resources to an empty resource group builder");
+			}
+			[&](auto& impl, auto const& target) {
+				if (std::holds_alternative<DummyResourceGroupBuilder>(impl->native)) {
+					return;
+				}
+				details::ResourceGroupBindingPassKey key;
+				target.VisitNative(key, Bind, impl->native, others...);
+			}(m_impl, object);
+		}
+
+	public:
+		ResourceGroupBuilder() noexcept;
+		explicit ResourceGroupBuilder(details::ResourceGroupBuilder&& impl) noexcept;
+		ResourceGroupBuilder(ResourceGroupBuilder const&) = delete;
+		ResourceGroupBuilder& operator=(ResourceGroupBuilder const&) = delete;
+		ResourceGroupBuilder(ResourceGroupBuilder&&) noexcept;
+		ResourceGroupBuilder& operator=(ResourceGroupBuilder&&) noexcept;
+		~ResourceGroupBuilder() noexcept;
+
+		explicit operator bool() const noexcept {
+			return static_cast<bool>(m_impl);
+		}
+
+		/** @brief Binds a buffer range in bytes, defaulting to the remaining bytes. */
+		void BindBuffer(
+		    std::string_view path,
+		    Resource const& buffer,
+		    std::size_t offset = 0,
+		    std::size_t size = pipeline::PipelineWholeBuffer,
+		    std::uint32_t array_element = 0
+		);
+
+		/** @brief Retains the view and its underlying resource. */
+		void BindView(std::string_view path, View const& view, std::uint32_t array_element = 0);
+
+		/** @brief Binds an independent sampler. */
+		void BindSampler(
+		    std::string_view path,
+		    Sampler const& sampler,
+		    std::uint32_t array_element = 0
+		);
+
+		/** @brief Binds a view and sampler to one combined shader declaration. */
+		void BindCombined(
+		    std::string_view path,
+		    View const& view,
+		    Sampler const& sampler,
+		    std::uint32_t array_element = 0
+		);
+
+		/** @brief Binds a top-level acceleration structure for shader traversal. */
+		void BindAccelerationStructure(
+		    std::string_view path,
+		    Resource const& structure,
+		    std::uint32_t array_element = 0
+		);
+
+		/** @brief Transfers all bound resources to an immutable group and empties the builder. */
+		[[nodiscard]] ResourceGroup Build();
 	};
 
 	/**
 	 * \~english
-	 * @brief Move-only graphics or compute pipeline and its reflected binding ABI.
+	 * @brief Move-only graphics, compute or ray tracing pipeline.
 	 * \~chinese
-	 * @brief 图形或计算管线及其反射绑定 ABI，仅可移动。
+	 * @brief 图形、计算或光线追踪管线，仅可移动。
 	 * \~
 	 */
 	class Pipeline {
-	public:
-		using ImplementationStorage = plastic::FastPimpl<struct PipelineImplementation, 448u>;
-
 	private:
-#if defined(_WIN32) && !defined(__EMSCRIPTEN__)
-		/**
-		 * \~english
-		 * @brief Authorizes only this backend's complete graph execution operation.
-		 * @note This function resolves backend handles, validates the bound graph and retains
-		 * required GPU lifetimes. Public object operations cannot encode native commands;
-		 * authorizing the executor type or an extraction helper would widen this boundary.
-		 * \~chinese
-		 * @brief 仅授权此后端执行完整命令图。
-		 * @note 此函数解析后端句柄、校验已绑定的命令图并保持 GPU 资源存活。原生命令编码权限限制在此函数范围内。
-		 * \~
-		 */
-		friend execution::CompletionToken execution::ExecuteCommands(
-		    d3d12::CommandSchedulerContext*, execution::CommandExecutionBindings const&
-		);
-#endif // defined(_WIN32) && !defined(__EMSCRIPTEN__)
-#if defined(__APPLE__) && !defined(__EMSCRIPTEN__)
-		/**
-		 * \~english
-		 * @brief Authorizes only this backend's complete graph execution operation.
-		 * @note This function resolves backend handles, validates the bound graph and retains
-		 * required GPU lifetimes. Public object operations cannot encode native commands;
-		 * authorizing the executor type or an extraction helper would widen this boundary.
-		 * \~chinese
-		 * @brief 仅授权此后端执行完整命令图。
-		 * @note 此函数解析后端句柄、校验已绑定的命令图并保持 GPU 资源存活。原生命令编码权限限制在此函数范围内。
-		 * \~
-		 */
-		friend execution::CompletionToken execution::ExecuteCommands(
-		    metal::CommandSchedulerContext*, execution::CommandExecutionBindings const&
-		);
-#endif // defined(__APPLE__) && !defined(__EMSCRIPTEN__)
-#if !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
-		/**
-		 * \~english
-		 * @brief Authorizes only this backend's complete graph execution operation.
-		 * @note This function resolves backend handles, validates the bound graph and retains
-		 * required GPU lifetimes. Public object operations cannot encode native commands;
-		 * authorizing the executor type or an extraction helper would widen this boundary.
-		 * \~chinese
-		 * @brief 仅授权此后端执行完整命令图。
-		 * @note 此函数解析后端句柄、校验已绑定的命令图并保持 GPU 资源存活。原生命令编码权限限制在此函数范围内。
-		 * \~
-		 */
-		friend execution::CompletionToken execution::ExecuteCommands(
-		    vulkan::CommandSchedulerContext*, execution::CommandExecutionBindings const&
-		);
-#endif // !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
-#if !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
-		/**
-		 * \~english
-		 * @brief Authorizes only this backend's complete graph execution operation.
-		 * @note This function resolves backend handles, validates the bound graph and retains
-		 * required GPU lifetimes. Public object operations cannot encode native commands;
-		 * authorizing the executor type or an extraction helper would widen this boundary.
-		 * \~chinese
-		 * @brief 仅授权此后端执行完整命令图。
-		 * @note 此函数解析后端句柄、校验已绑定的命令图并保持 GPU 资源存活。原生命令编码权限限制在此函数范围内。
-		 * \~
-		 */
-		friend execution::CompletionToken execution::ExecuteCommands(
-		    opengl::CommandSchedulerContext*, execution::CommandExecutionBindings const&
-		);
-#endif // !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
-		/**
-		 * \~english
-		 * @brief Authorizes only this backend's complete graph execution operation.
-		 * @note This function resolves backend handles, validates the bound graph and retains
-		 * required GPU lifetimes. Public object operations cannot encode native commands;
-		 * authorizing the executor type or an extraction helper would widen this boundary.
-		 * \~chinese
-		 * @brief 仅授权此后端执行完整命令图。
-		 * @note 此函数解析后端句柄、校验已绑定的命令图并保持 GPU 资源存活。原生命令编码权限限制在此函数范围内。
-		 * \~
-		 */
-		friend execution::CompletionToken execution::ExecuteCommands(
-		    webgpu::CommandSchedulerContext*, execution::CommandExecutionBindings const&
-		);
-		ImplementationStorage m_impl;
+		plastic::FastPimpl<
+		    details::Pipeline,
+		    details::s_pipeline_storage_size,
+		    details::s_pipeline_storage_alignment>
+		    m_impl;
 
 	public:
 		Pipeline() noexcept;
 
-		explicit Pipeline(ImplementationStorage&& impl) noexcept;
+		explicit Pipeline(details::Pipeline&& impl) noexcept;
+
+		/** @brief Visits the native pipeline together with the command graph's bindings. */
+		void VisitNative(
+		    execution::CommandGraphBindingPassKey const&,
+		    auto const& Bind,
+		    auto& bindings
+		) const {
+			if (!m_impl) {
+				throw std::invalid_argument("Cannot bind an empty pipeline");
+			}
+			[&](auto const& impl, auto const& Invoke) {
+				std::visit<void>(Invoke, bindings, std::as_const(impl->native));
+			}(m_impl, Bind);
+		}
 
 		Pipeline(Pipeline const&) = delete;
 		Pipeline& operator=(Pipeline const&) = delete;
@@ -758,35 +589,30 @@ export namespace fyuu_rhi {
 
 		/**
 		 * \~english
-		 * @brief Snapshot of the reflected binding layout, one entry per logical slot.
-		 *
-		 * A caller that pins its bindings already knows the slots. A caller that lets the shader
-		 * place them - a declaration with neither a Vulkan binding nor a D3D register - reads them
-		 * from here instead of assuming them: the entries are the ones a resource group is
-		 * validated against, so a slot taken from this list always binds, and the number is the
-		 * dense per-space sequence the shader's own target assigns in declaration order.
+		 * @brief Reflects global shader parameters and their members on demand, excluding entry point parameters.
+		 * @return An independent tree that remains valid after the pipeline is destroyed.
 		 * \~chinese
-		 * @brief 反射绑定布局的快照，每个逻辑槽位对应一项。
-		 * 显式指定绑定的调用方已知槽位。声明既未指定 Vulkan 绑定也未指定 D3D 寄存器时，从此处读取编译后的槽位。资源组按这些项校验，槽位号是着色器编译目标按声明顺序在各空间内分配的连续编号。
+		 * @brief 按需反射着色器全局变量及其成员，不含入口点参数。
+		 * @return 独立的变量树，管线销毁后仍然有效。
 		 * \~
 		 */
-		std::vector<pipeline::BindingMetadata> Bindings() const;
+		[[nodiscard]] std::vector<pipeline::GlobalVariableMetadata> GetGlobalVariables() const;
 
 		/**
 		 * \~english
-		 * @brief Materializes every declared binding in one shader space.
-		 * @param space Logical register space / descriptor set.
-		 * @param bindings Values for every required slot and array element in space.
+		 * @brief Creates a builder with a caller-defined name independent of Slang variable names.
+		 * @note The builder owns a copy of @p name.
+		 * @throws std::logic_error if the pipeline is empty.
+		 * @throws std::invalid_argument if @p name is empty on a native pipeline.
 		 * \~chinese
-		 * @brief 为一个着色器空间生成全部已声明的绑定。
-		 * @param space 逻辑寄存器空间或描述符集。
-		 * @param bindings space 中每个必需槽位和数组元素的值。
+		 * @brief 使用调用方自定义的资源组名创建构建器，组名与 Slang 变量名相互独立。
+		 * @note 构建器保存组名 @p name 的副本。
+		 * @throws std::logic_error 管线为空。
+		 * @throws std::invalid_argument 原生管线的资源组名 @p name 为空。
 		 * \~
 		 */
-		PipelineResourceGroup CreatePipelineResourceGroup(
-			std::uint32_t space,
-			std::span<pipeline::ResourceBinding const> bindings
-		);
+		[[nodiscard]] ResourceGroupBuilder CreateResourceGroupBuilder(std::string_view name);
 	};
+#endif // !defined(FYUU_RHI_MEASURE_STORAGE)
 
-}
+} // namespace fyuu_rhi

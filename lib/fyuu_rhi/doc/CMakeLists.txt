@@ -21,11 +21,8 @@ set(DOXYGEN_EXCLUDE_SYMBOLS "fyuu_rhi::details::*" "fyuu_rhi::execution::details
 set(FYUU_RHI_DOCUMENTATION_SOURCES
 	${PROJECT_SOURCE_DIR}/module/core.cppm
 	${PROJECT_SOURCE_DIR}/module/instance.cppm
-	${PROJECT_SOURCE_DIR}/module/physical_device.cppm
 	${PROJECT_SOURCE_DIR}/module/logical_device.cppm
 	${PROJECT_SOURCE_DIR}/module/resource.cppm
-	${PROJECT_SOURCE_DIR}/module/view.cppm
-	${PROJECT_SOURCE_DIR}/module/sampler.cppm
 	${PROJECT_SOURCE_DIR}/module/pipeline.cppm
 	${PROJECT_SOURCE_DIR}/module/execution.cppm
 )

@@ -6,30 +6,34 @@
 FyuuRHI objects are created in this direction:
 
 @code
-Instance -> PhysicalDevice -> LogicalDevice
+Instance -> Instance::PhysicalDevice -> LogicalDevice
                               |- Resource -> View
                               |- Sampler
-                              |- Pipeline -> PipelineResourceGroup
+                              |- Pipeline -> ResourceGroupBuilder -> ResourceGroup
                               `- CommandScheduler -> CommandGraphBuilder
-                                                   -> CommandGraphBindings
-                                                   -> CommandGraphResources
+                                                   -> CommandGraphOperation
 @endcode
 
-Except for Instance and CommandScheduler, GPU objects have unique ownership and
-are move-only. Never mix objects created by different Backend values or different
-LogicalDevice objects. A started command graph temporarily owns every bound
-object and returns them to its receiver on success, failure, or cancellation.
+Resource, View and Sampler are move-only handles. A resource group shares their
+native handles. Never mix objects created by different Backend values or different
+LogicalDevice objects. Registering an object on CommandGraphBuilder retains its
+native handles through graph construction and operation execution.
 
 @section context Context and diagnostics
 
 Each fyuu_rhi::Instance is created with an fyuu_rhi::InstanceDescriptor.
 Application and engine names and versions become backend metadata, and the
-descriptor also carries the cache root and the diagnostic sink the instance
-uses. The application owns the fyuu_rhi::log::Sink; it must outlive all RHI
-calls made through instances that borrowed it and accept synchronous calls
-from recording and completion threads.
+descriptor also carries the cache root and the instance sinks. The application
+owns each fyuu_rhi::log::Sink and must support synchronous callbacks from
+recording and completion threads.
+
+By design, destroying or overwriting an Instance leaves its sinks bound.
+Logical device errors can still generate instance diagnostics. To unbind the
+sinks early, call `instance.RebindSinks({})` while the handle is valid.
+Otherwise, keep them alive until the backend instance is destroyed.
 
 @code
+fyuu_rhi::log::Sink* sinks[] = { &sink };
 auto instance = fyuu_rhi::Instance{
     fyuu_rhi::Backend::Vulkan,
     fyuu_rhi::InstanceDescriptor{
@@ -40,7 +44,7 @@ auto instance = fyuu_rhi::Instance{
 #if defined(__ANDROID__)
         .cache_root = cache_root,
 #endif
-        .sink = &sink
+        .sinks = sinks
     }
 };
 @endcode
@@ -58,22 +62,25 @@ auto instance = fyuu_rhi::Instance{
     fyuu_rhi::Backend::Vulkan,
     fyuu_rhi::InstanceDescriptor{ .application_name = "Application", .engine_name = "Engine" }
 };
-auto physical_devices = instance.EnumeratePhysicalDevices();
+auto physical_devices = instance.EnumeratePhysicalDevices(
+    fyuu_rhi::Instance::PhysicalDeviceOrder::BestPerformance
+);
 @endcode
 
-- EnumeratePhysicalDevices() returns an owning PhysicalDevices range. OpenGL stores its single adapter inline.
+- EnumeratePhysicalDevices() returns a vector of adapters. It preserves backend order
+  by default. BestPerformance ranks devices by type and then dedicated memory.
+  Optional capability requirements filter the vector. A preferred vendor ID places
+  matching adapters first.
 - ShareContextOnThisThread() makes the shared OpenGL context current on an
   additional thread; it is a no-op for other backends.
 - Instance exposes no native API handle and requires no visitor.
 
 @section physical_device PhysicalDevice
 
-fyuu_rhi::PhysicalDevice is a move-only adapter object. GetInfo() returns its
+fyuu_rhi::Instance::PhysicalDevice is a move-only adapter object. GetInfo() returns its
 name and class plus optional vendor ID, device ID, and dedicated-memory size.
-An empty optional means that the backend cannot report the value, not that the
-value is zero. PhysicalDevices::BestPerformance() selects an adapter by device
-class and memory. CreateLogicalDevice() establishes the ownership domain for all
-objects that will be used together.
+An empty optional means the backend cannot report the value. CreateLogicalDevice()
+establishes the ownership domain for all objects that will be used together.
 
 @section logical_device LogicalDevice
 
@@ -99,13 +106,11 @@ auto buffer = device.CreateBuffer(4096u, flags);
 
 A texture normally selects exactly one dimension, format, sample count, memory
 policy, and the binding, attachment, or copy capabilities it needs.
-GetBufferSize() applies only to buffers, GetTextureExtent() only to textures,
-and GetFlags() returns the immutable creation contract.
 
 @section view View
 
-fyuu_rhi::View is a move-only interpretation of part of a Resource; it does not
-replace Resource ownership. Create it through Resource::CreateBufferView() or
+fyuu_rhi::View retains its source allocation for the lifetime of the view.
+Create it through Resource::CreateBufferView() or
 Resource::CreateTextureView(). Its range must fit the resource and its flags
 must be allowed by the resource's creation flags. Commands commonly bind both a
 Resource for access/state tracking and a View for the native view description.
@@ -114,9 +119,11 @@ Resource for access/state tracking and a View for the native view description.
 
 fyuu_rhi::Sampler is move-only immutable sampling state. SamplerDescriptor
 specifies U/V/W addressing, magnification/minification/mipmap filtering,
-anisotropy, comparison, and the LOD interval. A maximum anisotropy of one
-disables anisotropic filtering; an Unknown comparison function selects ordinary
-non-comparison sampling.
+anisotropy, comparison, and the LOD interval. Both LOD bounds must be finite
+and satisfy `0 <= min_lod <= max_lod`. `max_anisotropy` must be at least one.
+One disables anisotropic filtering. Higher values on WebGPU require linear
+magnification, minification, and mipmap filtering. An Unknown comparison
+function selects ordinary non-comparison sampling.
 
 @section pipeline Pipeline
 
@@ -125,31 +132,89 @@ SlangPipelineProgramDescriptor are borrowed only during creation. Modules,
 entry points, macros, include paths, optimization, and matrix layout produce
 backend shaders and the common reflected binding ABI.
 
+Each call to `Pipeline::GetGlobalVariables()` relinks the compiled Slang modules
+on the calling thread and returns a `std::vector<pipeline::GlobalVariableMetadata>`
+with one root per global shader parameter. Entry point parameters are excluded.
+Each node owns its local `name`, Slang `type_name`, and direct `members`. The tree
+remains valid after the pipeline is destroyed.
+
+For a group named `Material`, the member path `surface.albedo` consists of the
+variable names below the group. Type names are separate reflection data.
+
 GraphicsPipelineDescriptor also specifies vertex buffers and attributes,
 topology, rasterization, multisampling, depth/stencil state, and the format,
 blend state, and write mask of each color attachment. BeginRendering attachments
 must be compatible with these declarations. ComputePipelineDescriptor must
 describe a compute program.
 
-@section resource_group PipelineResourceGroup and BindingValue
+@subsection opengl_mesh OpenGL mesh shaders
 
-Pipeline::CreatePipelineResourceGroup(space, bindings) materializes one
-reflected shader space/set. Supply every required slot and array element exactly
-once:
+@warning If the device supports `GL_NV_mesh_shader` but lacks `GL_EXT_mesh_shader`, use caution when choosing the OpenGL backend for mesh shaders.
 
-- BindingValue::FromBuffer records a buffer, base byte offset, and range.
-- BindingValue::FromView binds an independent texture or storage view.
-- BindingValue::FromSampler binds an independent sampler.
-- BindingValue::FromCombined binds one logical combined texture and sampler.
+@subsection slang_portability Portable Slang declarations
 
-The C++ references in BindingValue are borrowed only during group creation.
-Each backend retains the native ownership required to keep its descriptors
-valid. PipelineResourceGroup::Space() returns the creation space.
+For consistent behavior across backends, do not use the following patterns with Slang 2026.22.1.
 
-Dynamic buffer binding does not mutate the group. BindResourceGroup names the
-same space and supplies additional_buffer_offsets ordered by `(slot,
-array_element)`. Only direct buffer bindings consume entries; textures and
-samplers do not. An empty array means zero additional offsets. Each effective
+- Declaring a combined sampler such as `Sampler2D<float4> albedo` inside a `ParameterBlock`,
+  including in a nested struct. The DXIL register space can differ from reflection, and WGSL
+  can omit the group and binding numbers. Declare `Texture2D<float4> albedo` and
+  `SamplerState albedo_sampler` separately and sample with `albedo.SampleLevel(albedo_sampler, uv, 0)`.
+  The next section shows the corresponding bindings.
+- Calling `Load` on a combined sampler. Even for a global variable, the generated WGSL can
+  use the sampler as coordinates. Call `albedo.Load(int3(pixel, 0))` on the texture directly.
+- Accessing texel buffers with `Buffer<T>` or `RWBuffer<T>`. Slang reports `E36107` for WGSL.
+  Use `StructuredBuffer<T>` or `RWStructuredBuffer<T>` for ordinary structured data.
+  If you rely on texel format conversion, use a texture with a supported format.
+  Structured buffers do not perform this conversion automatically.
+- Declaring an array of buffers such as `StructuredBuffer<uint> inputs[2]`. Slang reports
+  `E56105` for WGSL. Declare separate buffers named `inputs0` and `inputs1`, or pack the data
+  into a single buffer and index it. Indexing `inputs[i]` in a single
+  `StructuredBuffer<uint> inputs` works as expected.
+- Declaring an array of textures such as `Texture2D<float4> images[2]`. Slang emits
+  `binding_array`, which requires the `sized_binding_array` feature. The current WebGPU
+  configuration leaves it disabled. Declare the textures separately. If they share the same
+  dimensions, format, and mip count, you can also use one `Texture2DArray<float4> images`
+  and read a layer with `images.Load(int4(pixel, layer, 0))`.
+
+@section resource_group ResourceGroupBuilder and ResourceGroup
+
+The builder stores a copy of the nonempty group name. The name is independent
+of Slang `ParameterBlock` variable names and shader register spaces.
+Pass a path relative to that group to each Bind method. Bind each resource
+and array element once.
+
+@code
+struct Surface {
+    Texture2D<float4> albedo;
+    SamplerState albedo_sampler;
+};
+struct MaterialParameters {
+    Surface surface;
+};
+ParameterBlock<MaterialParameters> materialParams;
+@endcode
+
+@code
+auto pipeline = device.CreateGraphicsPipeline(descriptor);
+auto builder = pipeline.CreateResourceGroupBuilder("Material");
+builder.BindView("surface.albedo", texture_view);
+builder.BindSampler("surface.albedo_sampler", sampler);
+auto material = builder.Build();
+@endcode
+
+BindBuffer takes a byte offset and size. BindCombined accepts a view and sampler
+for one combined variable. BindAccelerationStructure accepts a TLAS. The final
+argument of each Bind method selects the array element and defaults to zero.
+
+Each Bind call retains shared native handles immediately, including the source
+allocation of a view. Build transfers the bindings into an immutable resource
+group and leaves the builder empty. ResourceGroup::GetName() returns the name
+passed to Pipeline::CreateResourceGroupBuilder(). Use explicit copy commands
+to duplicate GPU resource contents.
+
+Dynamic buffer binding does not mutate the group. BindResourceGroup accepts
+additional_buffer_offsets ordered by `(slot, array_element)`. Only direct buffer
+bindings consume entries. An empty array means zero additional offsets. Each effective
 range begins at `base offset + additional offset` and must meet resource bounds
 and the backend's uniform/storage alignment. The same immutable group can be
 reused with different offsets before different draws or dispatches.
@@ -158,9 +223,9 @@ reused with different offsets before different draws or dispatches.
 
 fyuu_rhi::execution::CommandScheduler is copyable; copies share scheduling
 state. schedule() starts a CommandGraphBuilder without reserving a physical
-queue. RegisterResource/View/Sampler/Pipeline/ResourceGroup create typed slots.
-Commands store these slot numbers; actual objects are moved into the operation
-after connect().
+queue. RegisterResource, RegisterView, RegisterPipeline, and RegisterResourceGroup
+take the real objects, retain their native handles, and return the slots stored by
+commands. Resource groups retain their samplers.
 
 CreateNode(queue, dependency) creates a node. QueueType is a capability request,
 not a promise of a dedicated hardware queue. Node::DependsOn adds a directed
@@ -176,10 +241,11 @@ synchronization from them.
   area, load/store operations, clear values, resolve attachments, and optional
   depth/stencil attachment.
 - BindPipeline selects a registered graphics or compute pipeline.
-- BindResourceGroup selects a matching space and optional dynamic buffer offsets.
-- SetPipelineConstants writes one reflected pipeline-constant range. slot and
-  space select the range; offset is relative to its start; offset and data size
-  are four-byte aligned.
+- BindResourceGroup selects a group by its graph slot and accepts optional dynamic
+  buffer offsets. Build() has already resolved the native binding locations.
+- SetPipelineConstants writes to the constant range selected by slot. The byte
+  offset is relative to the start of that range. The offset and data size must
+  be multiples of four.
 - BindVertexBuffer / BindIndexBuffer select buffers and their stride/type and
   base offsets.
 - Viewport / Scissor set rasterization bounds. Viewport::clip_space states the
@@ -197,30 +263,23 @@ CopyDestination, ColorAttachment, and PresentationSource. A monostate
 ResourceRange means the whole resource. Zero size/count in a concrete
 BufferRange or TextureRange is invalid and does not mean the whole resource.
 
-@section completion Binding, execution, and ownership return
+@section completion Execution and completion
 
-Move a finished builder into connect(receiver) to obtain CommandGraphBindings.
-Bind every registered slot exactly once with the corresponding BindResource,
-BindView, BindSampler, BindPipeline, or BindResourceGroup function. Fill every
-Present target through SetPresentationTarget, then call start().
+Move a finished builder into connect(receiver) to construct CommandGraphOperation
+in place. The operation state cannot be copied or moved. Resources and
+presentation targets are already bound while the graph is built. You can reuse
+or destroy each input object after its registration. Call start() once.
 
-The moveable receiver provides get_env() and these noexcept operations:
+The receiver must be movable and provide get_env() and the following operations.
 
-- `RecoverBindings(CommandGraphResources&&)`;
-- `set_value(CommandGraphResources&&) &&`;
-- `set_error(std::exception_ptr) &&`;
-- `set_stopped() &&`.
+- `set_value() && noexcept` reports success.
+- `set_error(std::exception_ptr) && noexcept` reports failure.
+- `set_stopped() && noexcept` reports cancellation.
 
-Success delivers owned objects to set_value. Failure or cancellation first
-returns them through RecoverBindings and then sends one terminal signal.
-CommandGraphResources::TakeResource/View/Sampler/Pipeline/ResourceGroup uses the
-original slot number and consumes each slot once. Completion may occur on an
-internal worker thread, so receivers must synchronize shared application state.
-
-CompletionToken is move-only backend submission state. Poll() is non-blocking,
-Error() returns a captured failure, and IsStopped() reports cancellation. Most
-sender users receive completion through the receiver instead of managing a
-token directly.
+You may destroy an unstarted operation without notifying the receiver. Once
+started, keep the operation alive until the receiver enters one of the three
+completion functions. The receiver may destroy the operation during that call.
+Each started operation sends exactly one completion signal.
 
 @section presentation Platform handles and presentation
 
@@ -230,23 +289,25 @@ manages windows, events, resizing, and closing. Present::target identifies a
 SetPresentationTarget slot. A graph can present to several distinct targets.
 
 Set Present::mode to Windowed for a regular window or FullScreenWindowed for
-a borderless fullscreen window configured by the host. FullScreen requests
-exclusive presentation through Direct3D 12, Win32 Vulkan with
-VK_EXT_full_screen_exclusive, or Linux EGL on a DRM CRTC. Finish the target's
-earlier presents before submitting a different mode.
-PhysicalDevice::Capabilities::full_screen reports adapter-level support.
-
-Present::fullscreen_resolution specifies the display size in pixels. Omit it
-to use the active resolution. Direct3D 12 sets the requested mode through DXGI.
-With Win32 Vulkan or Linux EGL, the host sets the display mode before presenting
-and the RHI checks the active resolution. For Linux EGL, supply the DRM master
-descriptor through InstanceDescriptor::egl_drm_master_fd.
+a fullscreen window configured by the host. Android presents fullscreen windows
+through SurfaceFlinger. FullScreen requests exclusive presentation through
+Direct3D 12, Win32 Vulkan with VK_EXT_full_screen_exclusive, or Vulkan and
+OpenGL/EGL with DRM direct display on Linux. Finish the target's earlier
+presents before submitting a different mode.
+Instance::PhysicalDevice::Capabilities::exclusive_fullscreen reports adapter-level support.
+Present::fullscreen_resolution selects an exact display size in pixels.
+Direct3D 12 sets it through DXGI. With Win32 Vulkan or Linux DRM direct display,
+the host sets the display mode before presenting and the RHI checks the active
+resolution. On Linux bind a DrmPlatformHandle with the DRM master descriptor and
+CRTC ID. The backend duplicates the descriptor during submission. OpenGL opens
+a separate EGL display and context for the DRM target on its first presentation
+and transfers each frame through CPU memory.
 
 @section errors Errors and stopping
 
 Preparation reports missing bindings, invalid ranges, and backend/device mixing
 before native submission. Recording and submission failures use the receiver's
-error channel. StopTokenView is observed during preparation and recording;
-already-submitted GPU work generally cannot be cancelled. Backend diagnostics
+error channel. start() checks the receiver's stop token before and after
+binding validation. Submitted GPU work generally cannot be cancelled. Backend diagnostics
 are also written synchronously to the configured log::Sink.
 */

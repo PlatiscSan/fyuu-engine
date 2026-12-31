@@ -23,9 +23,9 @@ export namespace fyuu_rhi {
 
 		/**
 		 * \~english
-	 * Severity of a log record.
+	 	 * Severity of a log record.
 		 * \~chinese
-	 * 日志记录的严重级别。
+	 	 * 日志记录的严重级别。
 		 * \~
 		 */
 		enum class Level {
@@ -67,7 +67,7 @@ export namespace fyuu_rhi {
 	 * \~
 	 */
 	enum class Backend : std::uint8_t {
-		Unknown,
+		Default,
 		Vulkan,
 		OpenGL,
 		DirectX12,

@@ -30,8 +30,8 @@ namespace {
 				return "Metal";
 			case Backend::WebGPU:
 				return "WebGPU";
-			case Backend::Unknown:
-				return "Unknown";
+			case Backend::Default:
+				return "Default";
 		}
 		return "Unknown";
 	}
@@ -46,7 +46,9 @@ int main() {
 			    backend,
 			    {.application_name = "EnumerateDevices", .engine_name = "FyuuRHI"}
 			);
-			auto const devices = instance.EnumeratePhysicalDevices();
+			auto const devices = instance.EnumeratePhysicalDevices(
+			    fyuu_rhi::Instance::PhysicalDeviceOrder::BestPerformance
+			);
 			std::println("{} adapters: {}", name, devices.size());
 			for (auto const& device : devices) {
 				std::println("  {}", device.GetInfo().name);
